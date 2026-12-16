@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  xcframework:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/auditfieldprover/go.mod
+          cache-dependency-path: native/auditfieldprover/go.sum
+      - name: Build the xcframework from this commit
+        run: tools/build-audit-field-prover.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Auditfieldprover.xcframework
+          path: Frameworks/Auditfieldprover.xcframework
+          if-no-files-found: error
+          retention-days: 1
+
+  swift:
+    needs: xcframework
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Auditfieldprover.xcframework
+          path: Frameworks/Auditfieldprover.xcframework
+      - name: Test the package on macOS
+        run: swift test
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: tools/conformance/go.mod
+          cache-dependency-path: tools/conformance/go.sum
+      - name: Decrypt Swift-encrypted note envelopes with Go
+        run: tools/conformance/check-swift-envelopes.sh
+      - name: Build every target and test bundle for iOS
+        run: xcodebuild build-for-testing -scheme clairveil-ios-Package -destination 'generic/platform=iOS Simulator'
+      - name: Check that every documented Swift line appears verbatim in a test file
+        run: tools/check-docs.sh
+      - name: Build documentation without warnings in this package
+        run: |
+          log="$RUNNER_TEMP/docbuild.log"
+          xcodebuild docbuild -scheme clairveil-ios-Package -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/docs" > "$log" 2>&1 || { cat "$log"; exit 1; }
+          if grep -E "^$GITHUB_WORKSPACE/Sources/.*: warning:" "$log"; then
+            exit 1
+          fi
+
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        module:
+          - tools/conformance
+          - native/auditfieldprover
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        if: matrix.module == 'tools/conformance'
+        run: go test ./...
+
+  audit-proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native/auditfieldprover
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/auditfieldprover/go.mod
+          cache-dependency-path: native/auditfieldprover/go.sum
+      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
+        run: |
+          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
+          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
+      - name: Prove and verify every audit circuit
+        run: |
+          go test -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
+          if grep -- '--- SKIP' "$RUNNER_TEMP/audit-proofs.log"; then
+            exit 1
+          fi
+
+  on-device-audit-proofs:
+    needs: xcframework
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Auditfieldprover.xcframework
+          path: Frameworks/Auditfieldprover.xcframework
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/auditfieldprover/go.mod
+          cache-dependency-path: native/auditfieldprover/go.sum
+      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
+        working-directory: native/auditfieldprover
+        run: |
+          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
+          echo "AUDITFIELDPROVER_FIXTURE_DIR=$RUNNER_TEMP/device-proofs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/device-proofs"
+          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
+      - name: Prove Swift-built witnesses for every audit circuit on the iOS simulator
+        env:
+          TEST_RUNNER_CLAIRVEIL_AUDIT_ARTIFACT_DIR: ${{ env.CLAIRVEIL_AUDIT_ARTIFACT_DIR }}
+          TEST_RUNNER_AUDITFIELDPROVER_FIXTURE_DIR: ${{ env.AUDITFIELDPROVER_FIXTURE_DIR }}
+          TEST_RUNNER_CLAIRVEIL_AUDIT_KEY_RECORDS: ${{ github.workspace }}/Tests/ClairveilCoreTests/Fixtures/ClairveilV061/AuditField/key_records.json
+          TEST_RUNNER_CLAIRVEIL_DENOM: uclair
+          TEST_RUNNER_CLAIRVEIL_ACCOUNT_PREFIX: clair
+        run: |
+          simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          log="$RUNNER_TEMP/on-device-audit-proofs.log"
+          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator" \
+            -derivedDataPath "$RUNNER_TEMP/on-device-derived-data" -only-testing:ClairveilOnDeviceProverTests | tee "$log"
+          if grep -E "Test Case .* skipped" "$log"; then
+            exit 1
+          fi
+      - name: Verify the device proofs and match them against the reference prover
+        working-directory: native/auditfieldprover
+        run: |
+          go test -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
+          if grep -- '--- SKIP' "$RUNNER_TEMP/device-proofs.log"; then
+            exit 1
+          fi
+
+  gate:
+    if: ${{ always() }}
+    needs:
+      - xcframework
+      - swift
+      - go
+      - audit-proofs
+      - on-device-audit-proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"

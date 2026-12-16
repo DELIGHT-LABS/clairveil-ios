@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      ARCHIVE: Frameworks/Auditfieldprover.xcframework.zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/auditfieldprover/go.mod
+          cache-dependency-path: native/auditfieldprover/go.sum
+      - name: Read the version from CHANGELOG.md and check that it is unreleased
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          version="$(sed -n 's/^## \([0-9][0-9.]*\)$/\1/p' CHANGELOG.md | head -n 1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          tags="$(git ls-remote --tags origin "refs/tags/$version")"
+          test -z "$tags"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build the xcframework from this commit
+        run: tools/build-audit-field-prover.sh
+      - name: Point Package.swift at the archive this run built
+        run: |
+          checksum="$(swift package compute-checksum "$ARCHIVE")"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/Auditfieldprover.xcframework.zip"
+          perl -0pi -e "s|path: \"Frameworks/Auditfieldprover\.xcframework\"|url: \"$url\",\n            checksum: \"$checksum\"|" Package.swift
+          grep -qF "checksum: \"$checksum\"" Package.swift
+          echo "Built \`$ARCHIVE\` from $GITHUB_SHA: SHA-256 \`$checksum\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+      - name: Tag the release commit and publish the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "release: $VERSION" -- Package.swift
+          git tag "$VERSION"
+          gh release create "$VERSION" "$ARCHIVE" --draft --title "$VERSION" \
+            --notes "Auditfieldprover.xcframework.zip was built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from $GITHUB_SHA. The tagged commit changes only the binary target in Package.swift, from the local path to this archive's URL and checksum."
+          git push origin "refs/tags/$VERSION" || { gh release delete "$VERSION" --yes; exit 1; }
+          gh release edit "$VERSION" --verify-tag --draft=false
