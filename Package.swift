@@ -5,7 +5,8 @@ let package = Package(
     name: "clairveil-ios",
     platforms: [.iOS(.v15)],
     products: [
-        .library(name: "ClairveilCore", targets: ["ClairveilCore"])
+        .library(name: "ClairveilCore", targets: ["ClairveilCore"]),
+        .library(name: "ClairveilOnDeviceProver", targets: ["ClairveilOnDeviceProver"])
     ],
     dependencies: [
         .package(url: "https://github.com/attaswift/BigInt.git", .upToNextMajor(from: "5.3.0")),
@@ -19,10 +20,23 @@ let package = Package(
                 .product(name: "CryptoSwift", package: "CryptoSwift")
             ]
         ),
+        .target(
+            name: "ClairveilOnDeviceProver",
+            dependencies: ["ClairveilCore", "Auditfieldprover"],
+            linkerSettings: [.linkedLibrary("resolv")]
+        ),
+        .binaryTarget(
+            name: "Auditfieldprover",
+            path: "Frameworks/Auditfieldprover.xcframework"
+        ),
         .testTarget(
             name: "ClairveilCoreTests",
             dependencies: ["ClairveilCore"],
             resources: [.copy("Fixtures")]
+        ),
+        .testTarget(
+            name: "ClairveilOnDeviceProverTests",
+            dependencies: ["ClairveilOnDeviceProver", "ClairveilCore", .product(name: "BigInt", package: "BigInt")]
         )
     ]
 )
