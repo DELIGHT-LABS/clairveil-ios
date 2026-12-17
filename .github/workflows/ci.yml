@@ -46,16 +46,21 @@ jobs:
         with:
           name: Auditfieldprover.xcframework
           path: Frameworks/Auditfieldprover.xcframework
-      - name: Test the package on macOS
-        run: swift test
+      - name: Test the package on the iOS simulator
+        env:
+          TEST_RUNNER_CLAIRVEIL_SWIFT_ENVELOPES_OUT: ${{ runner.temp }}/swift-envelopes.json
+        run: |
+          simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: tools/conformance/go.mod
           cache-dependency-path: tools/conformance/go.sum
       - name: Decrypt Swift-encrypted note envelopes with Go
-        run: tools/conformance/check-swift-envelopes.sh
-      - name: Build every target and test bundle for iOS
-        run: xcodebuild build-for-testing -scheme clairveil-ios-Package -destination 'generic/platform=iOS Simulator'
+        working-directory: tools/conformance
+        env:
+          CLAIRVEIL_SWIFT_ENVELOPES: ${{ runner.temp }}/swift-envelopes.json
+        run: go test -count=1 -run '^TestSwiftEnvelopesDecryptInGo$' ./...
       - name: Check that every documented Swift line appears verbatim in a test file
         run: tools/check-docs.sh
       - name: Build documentation without warnings in this package
