@@ -283,7 +283,6 @@ public final class ClairveilPrivacyREST {
     }
 }
 
-
 private func canonicalLowercaseFieldBytes(_ value: String) -> [UInt8]? {
     guard let bytes = try? decodeCanonicalFieldHex(value), Hex.encode(bytes) == value else { return nil }
     return bytes

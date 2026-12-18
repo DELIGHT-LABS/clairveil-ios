@@ -16,4 +16,4 @@ The REST endpoint you query learns which notes the wallet spends, because the Me
 
 ## Memory
 
-Secret scalars are held in fixed-width limbs, used in constant-time arithmetic and zeroed after use, and ``SecretBytes`` never print their bytes. Values derived from them, such as witness fields and shared points, are ordinary Swift values the SDK cannot wipe, and some operations on them are not constant-time. The SDK does not claim constant-time execution.
+Secret scalars are zeroed after use, and ``SecretBytes`` never print their bytes. Values derived from them, such as witness fields and shared points, are ordinary Swift values the SDK cannot wipe, and some operations on them are not constant-time. The SDK does not claim constant-time execution.

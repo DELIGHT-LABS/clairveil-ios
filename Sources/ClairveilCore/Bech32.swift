@@ -42,7 +42,7 @@ public enum Bech32 {
         let maxv = (1 << to) - 1
         for value in data {
             let v = Int(value)
-            if v < 0 || (v >> from) != 0 { throw ClairveilError.bech32Decode }
+            if (v >> from) != 0 { throw ClairveilError.bech32Decode }
             acc = (acc << from) | v
             bits += from
             while bits >= to {

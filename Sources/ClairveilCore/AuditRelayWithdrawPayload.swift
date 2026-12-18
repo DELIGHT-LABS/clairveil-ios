@@ -52,9 +52,7 @@ public func decodeAuditRelayWithdrawPayload(
     verifier: any AuditProofVerifier
 ) async throws -> AuditWithdrawMessage {
     let localArtifactHash = try Hex.decode(artifactHashHex, label: "prover artifact hash")
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    let artifact = try decoder.decode(AuditRelayWithdrawPayload.self, from: Data(payload.utf8))
+    let artifact = try relayWithdrawPayload(payload)
     guard artifact.version == auditWithdrawArtifactVersion else {
         throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "unsupported relay withdraw payload version \(artifact.version)")
     }
@@ -98,6 +96,16 @@ public func decodeAuditRelayWithdrawPayload(
         creator: try privacyAccountAddress(relayer, prefix: accountPrefix), amount: message.amount, recipient: message.recipient,
         root: [UInt8](message.root), nullifier: [UInt8](message.nullifier), proof: [UInt8](message.proof), expiresAtUnix: message.expiresAtUnix,
         audit: AuditAuthorization(keyID: [UInt8](message.audit.keyId), epoch: message.audit.epoch, envelope: [UInt8](message.audit.envelope)))
+}
+
+private func relayWithdrawPayload(_ payload: String) throws -> AuditRelayWithdrawPayload {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    do {
+        return try decoder.decode(AuditRelayWithdrawPayload.self, from: Data(payload.utf8))
+    } catch {
+        throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "relay withdraw payload is malformed: \(error.localizedDescription)")
+    }
 }
 
 private func relayWithdrawField(_ raw: Data, label: String) throws -> BigInt {

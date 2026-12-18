@@ -31,7 +31,7 @@ final class SpendLifecycleTests: XCTestCase {
     func testTheIndexKeyIsTheViewScalarBoundToTheLookupKeyID() throws {
         let lifecycle = try scenario.lifecycle(FakePrivacyChain(), store: InMemoryReservationStore(ReservationLedger()), at: ReservationScenario.now)
 
-        XCTAssertEqual(lifecycle.indexKey, try fixtureBytes(try StubChain.keys.view.exportScalarHex()) + Array(noteReservationLookupKeyID.utf8))
+        XCTAssertEqual(try lifecycle.indexKey.withBytes { $0 }, try fixtureBytes(try StubChain.keys.view.exportScalarHex()) + Array(noteReservationLookupKeyID.utf8))
     }
 
     func testARestartAfterARecordedAttemptReconcilesThroughTheTransaction() async throws {
@@ -121,6 +121,23 @@ final class SpendLifecycleTests: XCTestCase {
         XCTAssertEqual(settled, .confirmedSpent)
     }
 
+    func testATransactionIncludedBetweenTheTwoReadsIsNotAConflict() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(try scenario.attemptedLedger(for: note))
+        let chain = FakePrivacyChain()
+        let lifecycle = try scenario.lifecycle(chain, store: store, at: scenario.afterLease)
+
+        try await lifecycle.reconcile([note], lookup: InclusionAfterLookup(chain: chain))
+        let waiting = try await status(store)
+        XCTAssertEqual(waiting, .unknown)
+
+        chain.events[ReservationScenario.txHash] = try scenario.event()
+        try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
+        let ledger = await store.ledger
+        XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .confirmedSpent)
+        XCTAssertEqual(ledger.operations[scenario.operationID]?.status, .succeeded)
+    }
+
     func testAnUnknownBroadcastIsReplannedOnlyOnceTheChainReachesItsMessageExpiry() async throws {
         let note = try scenario.note()
         let store = InMemoryReservationStore(try scenario.attemptedLedger(for: note))
@@ -136,9 +153,10 @@ final class SpendLifecycleTests: XCTestCase {
         XCTAssertEqual(waiting, .unknown)
 
         chain.blockTime = expiry
-        try await lifecycle.reconcile([note], lookup: missing)
+        let results = try await lifecycle.reconcile([note], lookup: missing)
         let replanned = try await status(store)
         XCTAssertEqual(replanned, .replanRequired)
+        XCTAssertEqual(results[scenario.reservationID]?.reservationStatus, .replanRequired)
     }
 
     func testAbandonedWorkIsReplannedOnceItsLeaseExpires() async throws {

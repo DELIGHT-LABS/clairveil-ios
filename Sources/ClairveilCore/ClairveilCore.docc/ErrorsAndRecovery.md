@@ -4,7 +4,7 @@ What each failure means for your app and what to do next.
 
 ## Overview
 
-Every failure the SDK throws is a ``ClairveilError`` whose ``ClairveilErrorCode`` says what happened.
+Except for the `CancellationError` of a cancelled task, every failure the SDK throws is a ``ClairveilError`` whose ``ClairveilErrorCode`` says what happened.
 
 ## Plan again
 
@@ -17,7 +17,7 @@ The wallet's notes cannot cover the spend as asked.
 
 ## Retry later
 
-The service did not answer, was busy or has no active audit key, or the system random source failed, and nothing was broadcast: ``ClairveilErrorCode/transportFailed``, ``ClairveilErrorCode/httpStatus``, ``ClairveilErrorCode/proverBusy``, ``ClairveilErrorCode/proverUnavailable``, ``ClairveilErrorCode/auditKeyUnavailable``, ``ClairveilErrorCode/randomSourceFailed``. When it happens while proving, the spend's notes need a new plan. A ``ClairveilErrorCode/transportTimedOut`` from a prover leaves the spend's notes reserved until the lease expires, because the prover may still be working.
+The service did not answer, was busy or has no active audit key, or the system random source failed, and nothing was broadcast: ``ClairveilErrorCode/transportFailed``, ``ClairveilErrorCode/httpStatus``, ``ClairveilErrorCode/proverBusy``, ``ClairveilErrorCode/proverUnavailable``, ``ClairveilErrorCode/auditKeyUnavailable``, ``ClairveilErrorCode/randomSourceFailed``. When it happens while proving, the spend's notes need a new plan. A ``ClairveilErrorCode/transportTimedOut`` while proving leaves the spend's notes reserved until the lease expires, because the prover may still be working.
 
 ## Reconcile
 

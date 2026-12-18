@@ -4,7 +4,7 @@ import Foundation
 let viewTagLength = 2
 
 private let viewTagDomain = "clairveil.view_tag.v1"
-private let outputCommitmentLength = 32
+private let outputCommitmentLength = BN254.fieldByteCount
 
 struct ViewTaggedCipherText: Equatable {
     let cipherText: [UInt8]

@@ -13,9 +13,9 @@ func canonicalFieldHex(_ value: BigInt) -> String {
 
 func decodeCanonicalFieldHex(_ value: String, label: String = "field element") throws -> [UInt8] {
     let bytes = try Hex.decode(value, label: label)
-    if bytes.count > 32 { throw ClairveilError.fieldExceeds32Bytes(label) }
-    var padded = [UInt8](repeating: 0, count: 32)
-    padded.replaceSubrange((32 - bytes.count)..<32, with: bytes)
+    if bytes.count > BN254.fieldByteCount { throw ClairveilError.fieldExceeds32Bytes(label) }
+    var padded = [UInt8](repeating: 0, count: BN254.fieldByteCount)
+    padded.replaceSubrange((BN254.fieldByteCount - bytes.count)..<BN254.fieldByteCount, with: bytes)
     if bytesToBigIntBE(padded) >= Curve.fieldModulus {
         throw ClairveilError.nonCanonicalField(label)
     }

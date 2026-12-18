@@ -76,7 +76,7 @@ func parseCoin(_ value: String) throws -> (amount: BigInt, denom: String) {
     return (try parseNoteAmount(String(value[amountRange])), String(value[denomRange]))
 }
 
-private let noteRandomnessByteCount = 32
+private let noteRandomnessByteCount = BN254.fieldByteCount
 private let noteRandomnessTopByteMask: UInt8 = 0x3f
 
 func sampleNoteRandomness(spendPubKey: Point, viewPubKey: Point, amount: BigInt, assetID: BigInt, source: RandomBytesSource = secureRandomBytes) throws -> BigInt {

@@ -17,12 +17,13 @@ struct ProvingSpend {
 
 extension ReservationStore {
     func reserveSpend(
-        _ notes: [FoundNote], ownerKeyID: String, indexKey: [UInt8], now: Date,
+        _ notes: [FoundNote], ownerKeyID: String, indexKey: SecretBytes, now: Date,
         plan: ([FoundNote]) throws -> PrivacySpendPlan,
         reserveInputs: (PrivacySpendPlan) throws -> [ReserveInput]
     ) async throws -> ReservedSpend {
         try await update { ledger in
-            let planned = try plan(try ledger.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: indexKey))
+            let marked = try indexKey.withBytes { try ledger.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: $0) }
+            let planned = try plan(marked)
             return ReservedSpend(plan: planned, reservations: try ledger.reserve(try reserveInputs(planned), now: now))
         }
     }

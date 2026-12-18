@@ -69,7 +69,7 @@ struct PrivacyScanRecordV2: Decodable {
     let selfViewDisclosurePayload: [UInt8]
 
     enum CodingKeys: String, CodingKey {
-        case height = "height"
+        case height
         case globalSequence = "global_sequence"
         case eventType = "event_type"
         case txHash = "tx_hash"
@@ -82,9 +82,9 @@ struct PrivacyScanRecordV2: Decodable {
         case auditTargetPubkey = "audit_target_pubkey"
         case outputCount = "output_count"
         case outputIndex = "output_index"
-        case nullifiers = "nullifiers"
-        case commitment = "commitment"
-        case ciphertext = "ciphertext"
+        case nullifiers
+        case commitment
+        case ciphertext
         case encryptedNote = "encrypted_note"
         case viewTag = "view_tag"
         case leafIndexFound = "leaf_index_found"
@@ -229,6 +229,10 @@ func validateScanActiveField(_ bytes: [UInt8]) throws {
 let privacyScanSchemaVersion = "privacy-scan-v2"
 private let legacyScanCircuitSet = "privacy-note-v1"
 private let scanPayloadV2 = "privacy-fixed-v2"
+private let uncompressedPointByteCount = BN254.fieldByteCount * 2
+private let batchAuditKeyIDMaxLength = 64
+private let batchAuditKeyIDLeadingBytes = Set("abcdefghijklmnopqrstuvwxyz0123456789".utf8)
+private let batchAuditKeyIDSeparators = Set("._-".utf8)
 
 private func requireScan(_ valid: Bool, _ reason: String) throws {
     guard valid else { throw ClairveilError(code: ClairveilErrorCode.malformedResponse, message: reason) }
@@ -242,13 +246,13 @@ private extension PrivacyScanRecordV2 {
         try requireScan(height >= 0 && globalSequence > 0, "invalid summary cursor")
         try requireScan((isAuditField || circuitSetId == legacyScanCircuitSet) && payloadVersion == scanPayloadV2 &&
                         scanSchemaVersion == privacyScanSchemaVersion, "invalid summary version identity")
-        try requireScan(txHash.isEmpty || txHash.count == 32, "invalid summary tx hash")
+        try requireScan(txHash.isEmpty || txHash.count == sha256DigestByteCount, "invalid summary tx hash")
         if isAuditField {
-            try requireScan(effectId.count == 32 && auditKeyEpoch > 0 && outputCount <= batchJoinSplitV1MaxOutputs,
+            try requireScan(effectId.count == sha256DigestByteCount && auditKeyEpoch > 0 && outputCount <= batchJoinSplitV1MaxOutputs,
                             "invalid audit summary identity or count")
-            try requireScan(auditTargetPubkey.count == 64, "audit target must be a 64-byte point")
-            let point = Point(x: bytesToBigIntBE(Array(auditTargetPubkey.prefix(32))),
-                              y: bytesToBigIntBE(Array(auditTargetPubkey.suffix(32))))
+            try requireScan(auditTargetPubkey.count == uncompressedPointByteCount, "audit target must be a \(uncompressedPointByteCount)-byte point")
+            let point = Point(x: bytesToBigIntBE(Array(auditTargetPubkey.prefix(BN254.fieldByteCount))),
+                              y: bytesToBigIntBE(Array(auditTargetPubkey.suffix(BN254.fieldByteCount))))
             try validateFixedPublicKey(point)
             try requireScan(auditKeyId == Hex.encode(AuditKey(point: point).id), "audit key ID does not match target")
             try validateNullifiers()
@@ -265,12 +269,12 @@ private extension PrivacyScanRecordV2 {
         case PrivacyEventType.shieldedTransfer: try requireScan(outputCount == 2 && effectId.isEmpty, "invalid transfer summary")
         case PrivacyEventType.withdraw: try requireScan(outputCount == 0 && effectId.isEmpty, "invalid withdraw summary")
         case PrivacyEventType.batchTransferV1:
-            try requireScan(outputCount > 0 && outputCount <= batchJoinSplitV1MaxOutputs && effectId.count == 32 &&
+            try requireScan(outputCount > 0 && outputCount <= batchJoinSplitV1MaxOutputs && effectId.count == sha256DigestByteCount &&
                             effectId.contains(where: { $0 != 0 }) && !nullifiers.isEmpty, "invalid batch summary")
             try validateNullifiers()
             let id = Array(auditKeyId.utf8)
-            try requireScan(!id.isEmpty && id.count <= 64 && id.enumerated().allSatisfy { index, byte in
-                (97...122).contains(byte) || (48...57).contains(byte) || (index > 0 && [46, 95, 45].contains(byte))
+            try requireScan(!id.isEmpty && id.count <= batchAuditKeyIDMaxLength && id.enumerated().allSatisfy { index, byte in
+                batchAuditKeyIDLeadingBytes.contains(byte) || (index > 0 && batchAuditKeyIDSeparators.contains(byte))
             } && auditKeyEpoch > 0, "invalid batch audit identity")
             _ = try unpackValidatedPublicKey(auditTargetPubkey)
         default: try requireScan(false, "unsupported scan event type")

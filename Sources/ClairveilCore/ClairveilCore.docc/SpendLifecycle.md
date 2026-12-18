@@ -39,13 +39,13 @@ A lifecycle over a read-only key set syncs, rescans and reconciles; reserving an
 
 ## Reconcile
 
-``ClairveilSpendLifecycle/reconcile(_:lookup:)`` looks up each pending transaction with your ``PrivacyTransactionLookup``, then each input's nullifier on chain, and returns a ``ReconcileResult`` for each broadcast it settled, keyed by reservation ID:
+``ClairveilSpendLifecycle/reconcile(_:lookup:)`` reads each input's nullifier on chain, then looks up its transaction with your ``PrivacyTransactionLookup``, and returns a ``ReconcileResult`` for each broadcast it settled, keyed by reservation ID:
 
 - A transaction that succeeded with the expected output settles its notes as spent.
 - A spent note without matching transaction evidence needs review: its ``ReconcileResult/requiresReview`` is `true`.
 - A failed transaction, or an unknown one the chain no longer accepts because its expiry has passed in chain time, frees the notes for a new plan.
 
-A transfer is matched by its output commitment and audit disclosure digest, a batch by each payment's output, and a withdrawal, which creates no output, by its transaction and spent input nullifiers.
+A transfer is matched by its output commitment and audit disclosure digest, a batch by its first payment's output, and a withdrawal, which creates no output, by its transaction and spent input nullifiers.
 
 ## Storage
 

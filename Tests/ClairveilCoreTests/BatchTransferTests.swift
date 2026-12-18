@@ -255,7 +255,7 @@ final class BatchTransferTests: XCTestCase {
         }
 
         let spend = try await store.reserveSpend(
-            notes, ownerKeyID: ownerKeyID, indexKey: indexKey, now: now,
+            notes, ownerKeyID: ownerKeyID, indexKey: SecretBytes(indexKey), now: now,
             plan: { try preparer.context.planBatchTransfer(payments: payments, notes: $0) },
             reserveInputs: reserveInputs)
 

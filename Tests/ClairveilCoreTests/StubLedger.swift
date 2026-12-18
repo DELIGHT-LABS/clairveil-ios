@@ -162,7 +162,7 @@ enum StubChain {
         plan: ([FoundNote]) throws -> PrivacySpendPlan
     ) async throws -> ReservedSpend {
         try await store.reserveSpend(
-            notes, ownerKeyID: ReservationScenario.ownerKeyID, indexKey: indexKey, now: ReservationScenario.now, plan: plan,
+            notes, ownerKeyID: ReservationScenario.ownerKeyID, indexKey: SecretBytes(indexKey), now: ReservationScenario.now, plan: plan,
             reserveInputs: { planned in
                 try planned.inputs.enumerated().map { index, note in
                     ReservationScenario.input("\(reservationPrefix)-\(index)", lookupKey: try nullifierLookupKey(indexKey: indexKey, nullifierHex: note.nullifier))

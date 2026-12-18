@@ -1,11 +1,12 @@
 import BigInt
 import Foundation
 
-public let noteReservationLookupKeyID = "clairveil-note-reservation-lookup-v1"
+let noteReservationLookupKeyID = "clairveil-note-reservation-lookup-v1"
 private let shieldedSpendLeaseOwner = "clairveil-shielded-spend"
 private let shieldedSpendLeaseTTL: TimeInterval = 900
 private let reconciledOutputIndex = 0
 private let lostBroadcastOutcome = "the broadcast outcome was lost before it was recorded"
+private let expiredBroadcastReason = "the chain no longer accepts the unseen tx"
 
 public struct ReservationLeasePolicy: Sendable {
     public static let shieldedSpend = ReservationLeasePolicy(owner: shieldedSpendLeaseOwner, ttl: shieldedSpendLeaseTTL)
@@ -50,7 +51,7 @@ public struct ClairveilSpendLifecycle {
     let account: String
     let leasePolicy: ReservationLeasePolicy
     let ownerKeyID: String
-    let indexKey: [UInt8]
+    let indexKey: SecretBytes
 
     public init(store: any ReservationStore, context: PrivacyChainContext, keys: ClairveilKeySet,
                 account: String, leasePolicy: ReservationLeasePolicy) throws {
@@ -60,7 +61,7 @@ public struct ClairveilSpendLifecycle {
         self.account = account
         self.leasePolicy = leasePolicy
         ownerKeyID = keys.view.pubKeyHex
-        indexKey = try keys.view.withScalarBytes { $0 + Array(noteReservationLookupKeyID.utf8) }
+        indexKey = SecretBytes(try keys.view.withScalarBytes { $0 + Array(noteReservationLookupKeyID.utf8) })
     }
 
     private var clock: ClairveilClock { context.clock }
@@ -84,7 +85,9 @@ public struct ClairveilSpendLifecycle {
     }
 
     public func markingReserved(_ notes: [FoundNote]) async throws -> [FoundNote] {
-        try await store.update { try $0.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: indexKey) }
+        try await store.update { ledger in
+            try indexKey.withBytes { try ledger.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: $0) }
+        }
     }
 
     public func reserve(_ notes: [FoundNote], operationID: String, prover: PrivacySpendProver,
@@ -235,7 +238,7 @@ public struct ClairveilSpendLifecycle {
             return ReserveInput(
                 reservation: ReservationRequest(
                     reservationID: reservationID, noteID: note.reservationNoteID, ownerKeyID: ownerKeyID,
-                    nullifierLookupKey: try nullifierLookupKey(indexKey: indexKey, nullifierHex: note.nullifier),
+                    nullifierLookupKey: try indexKey.withBytes { try nullifierLookupKey(indexKey: $0, nullifierHex: note.nullifier) },
                     nullifierLookupKeyID: noteReservationLookupKeyID, operationID: operationID, audit: audit),
                 operation: index == plan.inputs.startIndex
                     ? OperationRequest(operationID: operationID, reservationID: reservationID,
@@ -276,19 +279,20 @@ public struct ClairveilSpendLifecycle {
         }
         let chainTime = reservation.broadcastExpiresAt == nil && reservation.handoffExpiresAt == nil
             ? nil : try await context.queries.latestBlockTime()
+        let spent = try await nullifierSpent(nullifier)
         let observed = try await observedTransaction(txHash: txHash, expected: expected, lookup: lookup)
         if let handoff = reservation.handoffExpiresAt, let chainTime, chainTime < handoff, observed.outcome != .succeeded { return nil }
-        let spent = try await nullifierSpent(nullifier)
         if observed.outcome == .pending && !spent { return nil }
         let result = try await store.update {
             try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: observed, nullifierSpent: spent), now: now, chainTime: chainTime)
         }
         guard result.reservationStatus == .unknown, let expiresAt = reservation.broadcastExpiresAt, let chainTime,
               chainTime >= expiresAt else { return result }
-        try await store.update { ledger in
-            _ = try ledger.transition(reservation.reservationID, from: .unknown, to: .replanRequired, leaseToken: nil, now: now, chainTime: chainTime)
+        let replanned = try await store.update {
+            try $0.transition(reservation.reservationID, from: .unknown, to: .replanRequired, leaseToken: nil, now: now, chainTime: chainTime)
         }
-        return result
+        return ReconcileResult(reservationStatus: replanned.status, operationStatus: result.operationStatus,
+                               requiresReview: result.requiresReview, reason: expiredBroadcastReason)
     }
 
     private func abandonAttempt(_ reservation: NoteReservation, now: Date) async throws -> NoteReservation {
@@ -361,7 +365,7 @@ extension ReservedSpend {
 }
 
 extension FoundNote {
-    public var reservationNoteID: String { "\(height):\(globalSequence):\(outputIndex)" }
+    var reservationNoteID: String { "\(height):\(globalSequence):\(outputIndex)" }
 }
 
 extension NoteReservation {

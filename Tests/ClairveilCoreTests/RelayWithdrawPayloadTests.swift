@@ -106,6 +106,15 @@ final class RelayWithdrawPayloadTests: XCTestCase {
         XCTAssertEqual(message.proof, Self.proof)
     }
 
+    func testAMalformedPayloadIsACallerError() async throws {
+        do {
+            _ = try await decode("{}", verifier: try verifier)
+            XCTFail("a payload without its fields must be rejected")
+        } catch {
+            XCTAssertEqual((error as? ClairveilError)?.code, .invalidArgument)
+        }
+    }
+
     func testPayloadForAnotherChainIsRejected() async throws {
         let payload = try payload()
         await assertClairveilError(ClairveilErrorCode.invalidArgument, "\(mismatchMessage) other-chain") {

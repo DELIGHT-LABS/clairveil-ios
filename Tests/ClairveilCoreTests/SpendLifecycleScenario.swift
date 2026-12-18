@@ -50,6 +50,15 @@ final class FixedTransactionLookup: PrivacyTransactionLookup {
     }
 }
 
+struct InclusionAfterLookup: PrivacyTransactionLookup {
+    let chain: FakePrivacyChain
+
+    func transactionStatus(txHash: String) async throws -> PrivacyTransactionStatus {
+        chain.spent = true
+        return PrivacyTransactionStatus(outcome: .notFound, inclusion: nil)
+    }
+}
+
 enum SpendLifecycleScenario {
     static let operationID = ReservationScenario.operationID
     static let reservationID = "r-1"

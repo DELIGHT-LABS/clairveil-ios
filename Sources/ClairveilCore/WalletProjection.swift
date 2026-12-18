@@ -80,5 +80,4 @@ extension ClairveilPrivacyREST {
         })
         return WalletProjectionPage(projection: scanned, hasMore: page.hasMore)
     }
-
 }
