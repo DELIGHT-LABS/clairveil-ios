@@ -14,9 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  xcframework:
-    runs-on: macos-15
-    timeout-minutes: 30
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -24,42 +27,80 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: native/auditfieldprover/go.mod
-          cache-dependency-path: native/auditfieldprover/go.sum
-      - name: Build the xcframework from this commit
-        run: tools/build-audit-field-prover.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Auditfieldprover.xcframework
-          path: Frameworks/Auditfieldprover.xcframework
-          if-no-files-found: error
-          retention-days: 1
+          cache-dependency-path: |
+            native/auditfieldprover/go.sum
+            tools/conformance/go.sum
+      - name: Check formatting and vet
+        run: |
+          for module in tools/conformance native/auditfieldprover; do
+            (cd "$module" && test -z "$(gofmt -l .)" && go vet ./...)
+          done
+      - name: Check fixtures against the pinned Clairveil module
+        working-directory: tools/conformance
+        run: go test ./...
+      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
+        working-directory: native/auditfieldprover
+        run: |
+          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
+          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
+      - name: Prove and verify every audit circuit
+        working-directory: native/auditfieldprover
+        run: |
+          go test -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
+          if grep -- '--- SKIP' "$RUNNER_TEMP/audit-proofs.log"; then
+            exit 1
+          fi
 
-  swift:
-    needs: xcframework
-    runs-on: macos-15
+  ios:
+    runs-on: macos-26
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: Auditfieldprover.xcframework
-          path: Frameworks/Auditfieldprover.xcframework
-      - name: Test the package on the iOS simulator
-        env:
-          TEST_RUNNER_CLAIRVEIL_SWIFT_ENVELOPES_OUT: ${{ runner.temp }}/swift-envelopes.json
-        run: |
-          simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
-          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: tools/conformance/go.mod
-          cache-dependency-path: tools/conformance/go.sum
+          go-version-file: native/auditfieldprover/go.mod
+          cache-dependency-path: |
+            native/auditfieldprover/go.sum
+            tools/conformance/go.sum
+      - name: Build the xcframework from this commit
+        run: tools/build-audit-field-prover.sh
+      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
+        working-directory: native/auditfieldprover
+        run: |
+          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
+          echo "AUDITFIELDPROVER_FIXTURE_DIR=$RUNNER_TEMP/device-proofs" >> "$GITHUB_ENV"
+          echo "CLAIRVEIL_SWIFT_ENVELOPES=$RUNNER_TEMP/swift-envelopes.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/device-proofs"
+          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
+      - name: Test the package on the iOS simulator, proving every audit circuit on it
+        env:
+          TEST_RUNNER_CLAIRVEIL_AUDIT_ARTIFACT_DIR: ${{ env.CLAIRVEIL_AUDIT_ARTIFACT_DIR }}
+          TEST_RUNNER_AUDITFIELDPROVER_FIXTURE_DIR: ${{ env.AUDITFIELDPROVER_FIXTURE_DIR }}
+          TEST_RUNNER_CLAIRVEIL_SWIFT_ENVELOPES_OUT: ${{ env.CLAIRVEIL_SWIFT_ENVELOPES }}
+          TEST_RUNNER_CLAIRVEIL_AUDIT_KEY_RECORDS: ${{ github.workspace }}/Tests/ClairveilCoreTests/Fixtures/ClairveilV061/AuditField/key_records.json
+          TEST_RUNNER_CLAIRVEIL_DENOM: uclair
+          TEST_RUNNER_CLAIRVEIL_ACCOUNT_PREFIX: clair
+        run: |
+          simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
+          log="$RUNNER_TEMP/swift-tests.log"
+          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator" | tee "$log"
+          if grep -E "Test Case .* skipped" "$log" | grep -v "LiveLifecycleTests"; then
+            exit 1
+          fi
+      - name: Verify the device proofs and match them against the reference prover
+        working-directory: native/auditfieldprover
+        run: |
+          go test -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
+          if grep -- '--- SKIP' "$RUNNER_TEMP/device-proofs.log"; then
+            exit 1
+          fi
       - name: Decrypt Swift-encrypted note envelopes with Go
         working-directory: tools/conformance
-        env:
-          CLAIRVEIL_SWIFT_ENVELOPES: ${{ runner.temp }}/swift-envelopes.json
         run: go test -count=1 -run '^TestSwiftEnvelopesDecryptInGo$' ./...
       - name: Check that every documented Swift line appears verbatim in a test file
         run: tools/check-docs.sh
@@ -70,121 +111,3 @@ jobs:
           if grep -E "^$GITHUB_WORKSPACE/Sources/.*: warning:" "$log"; then
             exit 1
           fi
-
-  go:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        module:
-          - tools/conformance
-          - native/auditfieldprover
-    defaults:
-      run:
-        working-directory: ${{ matrix.module }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: ${{ matrix.module }}/go.sum
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
-      - name: Vet
-        run: go vet ./...
-      - name: Test
-        if: matrix.module == 'tools/conformance'
-        run: go test ./...
-
-  audit-proofs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: native/auditfieldprover
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: native/auditfieldprover/go.mod
-          cache-dependency-path: native/auditfieldprover/go.sum
-      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
-        run: |
-          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
-          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
-      - name: Prove and verify every audit circuit
-        run: |
-          go test -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
-          if grep -- '--- SKIP' "$RUNNER_TEMP/audit-proofs.log"; then
-            exit 1
-          fi
-
-  on-device-audit-proofs:
-    needs: xcframework
-    runs-on: macos-15
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: Auditfieldprover.xcframework
-          path: Frameworks/Auditfieldprover.xcframework
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: native/auditfieldprover/go.mod
-          cache-dependency-path: native/auditfieldprover/go.sum
-      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
-        working-directory: native/auditfieldprover
-        run: |
-          echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
-          echo "AUDITFIELDPROVER_FIXTURE_DIR=$RUNNER_TEMP/device-proofs" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/device-proofs"
-          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
-      - name: Prove Swift-built witnesses for every audit circuit on the iOS simulator
-        env:
-          TEST_RUNNER_CLAIRVEIL_AUDIT_ARTIFACT_DIR: ${{ env.CLAIRVEIL_AUDIT_ARTIFACT_DIR }}
-          TEST_RUNNER_AUDITFIELDPROVER_FIXTURE_DIR: ${{ env.AUDITFIELDPROVER_FIXTURE_DIR }}
-          TEST_RUNNER_CLAIRVEIL_AUDIT_KEY_RECORDS: ${{ github.workspace }}/Tests/ClairveilCoreTests/Fixtures/ClairveilV061/AuditField/key_records.json
-          TEST_RUNNER_CLAIRVEIL_DENOM: uclair
-          TEST_RUNNER_CLAIRVEIL_ACCOUNT_PREFIX: clair
-        run: |
-          simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
-          log="$RUNNER_TEMP/on-device-audit-proofs.log"
-          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator" \
-            -derivedDataPath "$RUNNER_TEMP/on-device-derived-data" -only-testing:ClairveilOnDeviceProverTests | tee "$log"
-          if grep -E "Test Case .* skipped" "$log"; then
-            exit 1
-          fi
-      - name: Verify the device proofs and match them against the reference prover
-        working-directory: native/auditfieldprover
-        run: |
-          go test -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
-          if grep -- '--- SKIP' "$RUNNER_TEMP/device-proofs.log"; then
-            exit 1
-          fi
-
-  gate:
-    if: ${{ always() }}
-    needs:
-      - xcframework
-      - swift
-      - go
-      - audit-proofs
-      - on-device-audit-proofs
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require every job to succeed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"

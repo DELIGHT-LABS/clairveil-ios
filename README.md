@@ -4,7 +4,7 @@
 
 The wallet side of the [Clairveil](https://github.com/DELIGHT-LABS/clairveil) v0.6.1 privacy protocol for iOS: shielded addresses, note scanning, deposits, transfers, batch payments, withdrawals and disclosures. Your app keeps every key and signs every transaction.
 
-iOS 15+
+iOS 15+, Xcode 26+
 
 ```swift
 .package(url: "https://github.com/DELIGHT-LABS/clairveil-ios.git", .upToNextMinor(from: "0.1.0"))

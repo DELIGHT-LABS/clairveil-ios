@@ -4,7 +4,7 @@
 
 [Clairveil](https://github.com/DELIGHT-LABS/clairveil) v0.6.1 프라이버시 프로토콜의 iOS 지갑 구현입니다. 보호 주소, 노트 조회, 입금·송금·일괄 송금·출금, 공개(disclosure)를 제공합니다. 키 보관과 거래 서명은 앱이 맡습니다.
 
-iOS 15 이상
+iOS 15 이상, Xcode 26 이상
 
 ```swift
 .package(url: "https://github.com/DELIGHT-LABS/clairveil-ios.git", .upToNextMinor(from: "0.1.0"))

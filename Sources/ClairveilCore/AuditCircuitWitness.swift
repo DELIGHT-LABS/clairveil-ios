@@ -4,6 +4,10 @@ import Foundation
 struct GnarkWitness {
     let values: [BigInt]
 
+    init(segments: [[BigInt]]) {
+        values = segments.flatMap { $0 }
+    }
+
     var bytes: [UInt8] {
         let secretCount = values.count - AuditFieldParameters.publicInputCount
         return u32beBytes(UInt32(AuditFieldParameters.publicInputCount)) + u32beBytes(UInt32(secretCount)) + u32beBytes(UInt32(values.count))
@@ -46,27 +50,31 @@ private func auditBinding(_ preparation: AuditPreparation) -> [BigInt] {
 }
 
 func depositAuditWitness(_ preparation: AuditPreparation, note: Note) -> GnarkWitness {
-    GnarkWitness(values: auditBinding(preparation) + [computeNoteCommitment(note)] + spendKey(note) + viewKey(note) + [note.randomness])
+    GnarkWitness(segments: [auditBinding(preparation), [computeNoteCommitment(note)], spendKey(note), viewKey(note), [note.randomness]])
 }
 
 func withdrawAuditWitness(_ preparation: AuditPreparation, input: AuditSpentNote, signature: EdDSASignature) -> GnarkWitness {
-    GnarkWitness(values: auditBinding(preparation)
-        + [input.nullifier] + spendKey(input.note) + viewKey(input.note) + signatureFields(signature)
-        + [input.note.randomness] + input.pathFields + input.pathHelperFields)
+    GnarkWitness(segments: [
+        auditBinding(preparation),
+        [input.nullifier], spendKey(input.note), viewKey(input.note), signatureFields(signature),
+        [input.note.randomness], input.pathFields, input.pathHelperFields
+    ])
 }
 
 func transferAuditWitness(_ preparation: AuditPreparation, inputs: [AuditSpentNote], outputs: [AuditCreatedNote], recipient: AuditOutputEffect, signature: EdDSASignature) -> GnarkWitness {
     let disclosed = outputs[transferDisclosureRecipientOutputIndex]
-    return GnarkWitness(values: auditBinding(preparation)
-        + inputs.map(\.nullifier) + outputs.map { computeNoteCommitment($0.note) }
-        + [BigInt(recipient.userPrivacyPolicy), bytesToBigIntBE(recipient.userDisclosureDigest), bytesToBigIntBE(recipient.selfFullDisclosureDigest), inputs[0].note.assetID]
-        + inputs.map(\.note.amount) + inputs.map(\.note.randomness)
-        + inputs.flatMap(\.pathFields) + inputs.flatMap(\.pathHelperFields)
-        + signatureFields(signature)
-        + inputs.flatMap { spendKey($0.note) } + inputs.flatMap { viewKey($0.note) }
-        + outputs.map(\.note.amount) + outputs.map(\.note.randomness)
-        + outputs.flatMap { spendKey($0.note) } + outputs.flatMap { viewKey($0.note) }
-        + [disclosed.userDisclosureBlinding, disclosed.fullDisclosureBlinding])
+    return GnarkWitness(segments: [
+        auditBinding(preparation),
+        inputs.map(\.nullifier), outputs.map { computeNoteCommitment($0.note) },
+        [BigInt(recipient.userPrivacyPolicy), bytesToBigIntBE(recipient.userDisclosureDigest), bytesToBigIntBE(recipient.selfFullDisclosureDigest), inputs[0].note.assetID],
+        inputs.map(\.note.amount), inputs.map(\.note.randomness),
+        inputs.flatMap(\.pathFields), inputs.flatMap(\.pathHelperFields),
+        signatureFields(signature),
+        inputs.flatMap { spendKey($0.note) }, inputs.flatMap { viewKey($0.note) },
+        outputs.map(\.note.amount), outputs.map(\.note.randomness),
+        outputs.flatMap { spendKey($0.note) }, outputs.flatMap { viewKey($0.note) },
+        [disclosed.userDisclosureBlinding, disclosed.fullDisclosureBlinding]
+    ])
 }
 
 func batchAuditWitness(_ preparation: AuditPreparation, inputs: [AuditSpentNote], outputs: [AuditCreatedNote], signature: EdDSASignature) -> GnarkWitness {
@@ -80,14 +88,16 @@ func batchAuditWitness(_ preparation: AuditPreparation, inputs: [AuditSpentNote]
     let ownerInputViewKeys = (0..<batchJoinSplitV1MaxInputs).flatMap { _ in viewKey(owner) }
     let paddedOutputSpendKeys = outputs.flatMap { spendKey($0.note) } + (0..<outputPadding).flatMap { _ in spendKey(owner) }
     let paddedOutputViewKeys = outputs.flatMap { viewKey($0.note) } + (0..<outputPadding).flatMap { _ in viewKey(owner) }
-    return GnarkWitness(values: auditBinding(preparation)
-        + [owner.assetID] + spendKey(owner) + viewKey(owner) + signatureFields(signature)
-        + inputs.map(\.note.amount) + zeroInputs + inputs.map(\.note.randomness) + zeroInputs
-        + ownerInputKeys + ownerInputViewKeys
-        + inputs.flatMap(\.pathFields) + zeroPaths + inputs.flatMap(\.pathHelperFields) + zeroPaths
-        + outputs.map(\.note.amount) + zeroOutputs + outputs.map(\.note.randomness) + zeroOutputs
-        + paddedOutputSpendKeys + paddedOutputViewKeys
-        + outputs.map { BigInt($0.privacyPolicy) } + zeroOutputs
-        + outputs.map(\.userDisclosureBlinding) + zeroOutputs
-        + outputs.map(\.fullDisclosureBlinding) + zeroOutputs)
+    return GnarkWitness(segments: [
+        auditBinding(preparation),
+        [owner.assetID], spendKey(owner), viewKey(owner), signatureFields(signature),
+        inputs.map(\.note.amount), zeroInputs, inputs.map(\.note.randomness), zeroInputs,
+        ownerInputKeys, ownerInputViewKeys,
+        inputs.flatMap(\.pathFields), zeroPaths, inputs.flatMap(\.pathHelperFields), zeroPaths,
+        outputs.map(\.note.amount), zeroOutputs, outputs.map(\.note.randomness), zeroOutputs,
+        paddedOutputSpendKeys, paddedOutputViewKeys,
+        outputs.map { BigInt($0.privacyPolicy) }, zeroOutputs,
+        outputs.map(\.userDisclosureBlinding), zeroOutputs,
+        outputs.map(\.fullDisclosureBlinding), zeroOutputs
+    ])
 }
