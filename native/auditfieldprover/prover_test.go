@@ -41,6 +41,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestNewProverRejectsAnInvalidManifest(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, privacyzk.ArtifactManifestFile), []byte("{}"), artifactFileMode))
+	_, err := NewProver(dir)
+	require.Error(t, err)
+}
+
 func TestDecodeWitnessBindsExactPI23(t *testing.T) {
 	inputs := make([]auditfield.Field32, publicInputCount)
 	values := make(chan any, len(inputs))
@@ -131,14 +138,8 @@ func TestDeviceResponsesVerifyAndMatchReferenceProver(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, provertransport.ValidateAuditFieldProofResponseFraming(*request, *response))
 
-			values := make(chan any, len(request.PublicInputs))
-			for _, input := range request.PublicInputs {
-				values <- new(big.Int).SetBytes(input)
-			}
-			close(values)
-			public, err := witness.New(ecc.BN254.ScalarField())
+			public, err := publicWitness(bytes.Join(request.PublicInputs, nil))
 			require.NoError(t, err)
-			require.NoError(t, public.Fill(len(request.PublicInputs), 0, values))
 			require.NoError(t, registry.VerifyProof(privacyzk.CircuitID(response.CircuitID), response.Proof, public, identity))
 
 			referenceResponse, err := reference.ProveAuditField(*request)

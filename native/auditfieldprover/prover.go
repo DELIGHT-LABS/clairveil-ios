@@ -57,6 +57,9 @@ func NewProver(artifactDir string) (*Prover, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := registry.LocalCircuitSetIdentity(); err != nil {
+		return nil, err
+	}
 	return &Prover{registry: registry, artifactHash: artifactHash}, nil
 }
 
@@ -96,6 +99,7 @@ func (p *Prover) Prove(requestJSON []byte) ([]byte, error) {
 	if err := decodeStrictJSON(requestJSON, &request); err != nil {
 		return nil, fmt.Errorf("invalid audit-field proof request JSON: %w", err)
 	}
+	defer clear(request.Witness)
 	full, err := decodeWitness(request)
 	if err != nil {
 		return nil, err
