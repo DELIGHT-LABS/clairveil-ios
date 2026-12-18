@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/DELIGHT-LABS/clairveil",
+  "tag": "v0.6.1",
+  "commit": "fad307abddd0daa1c880f2e423668f5c58a0e578",
+  "upstream_directory": "x/privacy/client/sdk/conformance/testdata",
+  "sha256": {
+    "privacy_wallet_golden_vectors.json": "ffab60042dac5195a1232b42492f3ff92e861bca7c165fe2e0849e975cc5faa4",
+    "privacy_browser_signer_provider_contract.json": "42396266709596fd8cc137b9842f85ad4cd82f6a6ef42714652314fc5564dad9",
+    "privacy_note_v1_contract.json": "bf2a3ab5bd9bc03a8389deb1fc91cb2296766bc1dca423a52308938b8d214603",
+    "privacy_batch_joinsplit_v1_contract.json": "71f822c9a43eeefcde6a59792cc424cf472a0698b975d162814f66431a6e097a",
+    "privacy_wallet_readonly_reference_bundle.json": "6fd6e1dac6a5afe2571418af6e31e289b43acf7ab1f2f4742fcd7f0bc71eac81",
+    "privacy_audit_field_prover_contract.json": "2bf4f8a28ef326f3b7f499dacb16cb422a9c2157bd437e2b2f552f11849aa426",
+    "privacy_note_reservation_contract.json": "3ff15bb9688abf1b2d89a9ee9722b12ed12f52d0ba793ea0d5503cbf28ec3c83",
+    "privacy_disclosure_blinding_v1_contract.json": "6811808e6f3c4023b58a170d0b1b657ef96042779d9d723cce858186212de8ec",
+    "privacy_batch_transfer_v1_contract.json": "b552aa054783bedba6eb62a67270848f9fa1f4016ec7d9d099ac3ef9d570eed8",
+    "privacy_deposit_prover_contract.json": "ba6a1d99251931ff6d04769df7a35bb569180f5906d2ff306149ae66e81915e8",
+    "privacy_prover_http_api_contract.json": "9667abb9258a9bd2c3bfa49f4fe99b35615e4e4b0c7a689b126118b280e43dad",
+    "privacy_prover_example_bundle.json": "35d4e2bec3c0cba240bbbd4b692f2da680309f9866dc058aebfc69e074f5f8d3"
+  },
+  "not_copied": {
+    "privacy_relay_withdraw_contract.json": "Fixes the hand-off to a v1 MsgWithdraw. The audit runtime does not register the v1 Msg service, and this SDK relays the v2 audit withdrawal payload instead.",
+    "privacy_send_capable_reference_flow.json": "Describes a clairveil-proverd sidecar deployment and the NoteV1 /v1/prover/transfer route. This SDK proves through /v2/prover/audit-field or on the device and sends only v2 messages."
+  }
+}

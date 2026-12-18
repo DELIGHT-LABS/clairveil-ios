@@ -1,0 +1,65 @@
+import Foundation
+
+public struct ClairveilErrorCode: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public static let invalidArgument = ClairveilErrorCode(rawValue: "INVALID_ARGUMENT")
+    public static let invalidCursor = ClairveilErrorCode(rawValue: "INVALID_CURSOR")
+    public static let malformedResponse = ClairveilErrorCode(rawValue: "MALFORMED_RESPONSE")
+    public static let insufficientBalance = ClairveilErrorCode(rawValue: "INSUFFICIENT_BALANCE")
+    public static let zeroDummyRequired = ClairveilErrorCode(rawValue: "ZERO_DUMMY_REQUIRED")
+    public static let preparationRequired = ClairveilErrorCode(rawValue: "PREPARATION_REQUIRED")
+    public static let exactNoteRequired = ClairveilErrorCode(rawValue: "EXACT_NOTE_REQUIRED")
+    public static let proverUnavailable = ClairveilErrorCode(rawValue: "PROVER_UNAVAILABLE")
+    public static let proverRejected = ClairveilErrorCode(rawValue: "PROVER_REJECTED")
+    public static let proverBusy = ClairveilErrorCode(rawValue: "PROVER_BUSY")
+    public static let proofFailed = ClairveilErrorCode(rawValue: "PROOF_FAILED")
+    public static let proofVerificationFailed = ClairveilErrorCode(rawValue: "PROOF_VERIFICATION_FAILED")
+    public static let disclosureBlindingInvalidPolicy = ClairveilErrorCode(rawValue: "DBS_INVALID_POLICY")
+    public static let disclosureBlindingNonCanonicalField = ClairveilErrorCode(rawValue: "DBS_NON_CANONICAL_FIELD")
+    public static let disclosureBlindingDisabledSentinel = ClairveilErrorCode(rawValue: "DBS_DISABLED_SENTINEL")
+    public static let disclosureBlindingAllPrivateUserSentinel = ClairveilErrorCode(rawValue: "DBS_ALL_PRIVATE_USER_SENTINEL")
+    public static let disclosureBlindingUserBlindingRequired = ClairveilErrorCode(rawValue: "DBS_USER_BLINDING_REQUIRED")
+    public static let disclosureBlindingFullBlindingRequired = ClairveilErrorCode(rawValue: "DBS_FULL_BLINDING_REQUIRED")
+    public static let disclosureBlindingUserRandomnessReuse = ClairveilErrorCode(rawValue: "DBS_USER_RANDOMNESS_REUSE")
+    public static let disclosureBlindingFullRandomnessReuse = ClairveilErrorCode(rawValue: "DBS_FULL_RANDOMNESS_REUSE")
+    public static let disclosureBlindingUserFullBlindingReuse = ClairveilErrorCode(rawValue: "DBS_USER_FULL_BLINDING_REUSE")
+    public static let invalidReservation = ClairveilErrorCode(rawValue: "invalid reservation")
+    public static let reservationNotFound = ClairveilErrorCode(rawValue: "reservation not found")
+    public static let operationNotFound = ClairveilErrorCode(rawValue: "payroll operation not found")
+    public static let activeReservationExists = ClairveilErrorCode(rawValue: "active reservation already exists")
+    public static let invalidReservationTransition = ClairveilErrorCode(rawValue: "invalid reservation transition")
+    public static let reservationCompareAndSetFailed = ClairveilErrorCode(rawValue: "reservation compare-and-set failed")
+    public static let reservationLeaseUnavailable = ClairveilErrorCode(rawValue: "reservation lease is unavailable")
+    public static let reservationLeaseMismatch = ClairveilErrorCode(rawValue: "reservation lease token mismatch")
+    public static let manualReviewRequired = ClairveilErrorCode(rawValue: "manual review required")
+    public static let storeUnreadable = ClairveilErrorCode(rawValue: "STORE_UNREADABLE")
+    public static let storeWriteFailed = ClairveilErrorCode(rawValue: "STORE_WRITE_FAILED")
+    public static let projectionRevisionConflict = ClairveilErrorCode(rawValue: "PROJECTION_REVISION_CONFLICT")
+    public static let invalidSubmission = ClairveilErrorCode(rawValue: "INVALID_SUBMISSION")
+    public static let transactionRejected = ClairveilErrorCode(rawValue: "TRANSACTION_REJECTED")
+    public static let invalidHex = ClairveilErrorCode(rawValue: "INVALID_HEX")
+    public static let invalidBase64 = ClairveilErrorCode(rawValue: "INVALID_BASE64")
+    public static let invalidBech32 = ClairveilErrorCode(rawValue: "INVALID_BECH32")
+    public static let invalidAddress = ClairveilErrorCode(rawValue: "INVALID_ADDRESS")
+    public static let invalidSignature = ClairveilErrorCode(rawValue: "INVALID_SIGNATURE")
+    public static let invalidPoint = ClairveilErrorCode(rawValue: "INVALID_POINT")
+    public static let invalidField = ClairveilErrorCode(rawValue: "INVALID_FIELD")
+    public static let invalidCiphertext = ClairveilErrorCode(rawValue: "INVALID_CIPHERTEXT")
+    public static let decryptionFailed = ClairveilErrorCode(rawValue: "DECRYPTION_FAILED")
+    public static let transportFailed = ClairveilErrorCode(rawValue: "TRANSPORT_FAILED")
+    public static let transportTimedOut = ClairveilErrorCode(rawValue: "TRANSPORT_TIMED_OUT")
+    public static let responseTooLarge = ClairveilErrorCode(rawValue: "RESPONSE_TOO_LARGE")
+    public static let httpStatus = ClairveilErrorCode(rawValue: "HTTP_STATUS")
+    public static let auditKeyUnavailable = ClairveilErrorCode(rawValue: "AUDIT_KEY_UNAVAILABLE")
+    public static let stateHeightMismatch = ClairveilErrorCode(rawValue: "STATE_HEIGHT_MISMATCH")
+    public static let randomSourceFailed = ClairveilErrorCode(rawValue: "RANDOM_SOURCE_FAILED")
+    public static let spendKeyUnavailable = ClairveilErrorCode(rawValue: "SPEND_KEY_UNAVAILABLE")
+    public static let secretWiped = ClairveilErrorCode(rawValue: "SECRET_WIPED")
+}
