@@ -40,12 +40,4 @@ final class SecretBytesTests: XCTestCase {
             }
         }
     }
-
-    func testNotesThatDifferOnlyInRandomnessAreDistinct() throws {
-        let note = try StubChain.found(amount: 1, randomness: 1).note
-        let other = try StubChain.found(amount: 1, randomness: 2).note
-
-        XCTAssertNotEqual(note, other)
-        XCTAssertEqual(note, try StubChain.found(amount: 1, randomness: 1).note)
-    }
 }

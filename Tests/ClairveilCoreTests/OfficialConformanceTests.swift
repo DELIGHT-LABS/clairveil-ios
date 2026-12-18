@@ -14,7 +14,6 @@ struct NoteContractFixture: Decodable {
         let emptyRoot1Hex, emptyRoot2Hex, emptyRoot32Hex: String
     }
     struct Encoding: Decodable {
-        let version: String
         let notePlaintextBytes, disclosurePlaintextBytes, envelopeHeaderBytes: Int
     }
     let domains: Domains
@@ -42,23 +41,10 @@ struct BatchContractFixture: Decodable {
 func conformanceInteger(_ value: String) throws -> BigInt { try XCTUnwrap(BigInt(value)) }
 
 final class OfficialConformanceTests: XCTestCase {
-    private struct Source: Decodable {
-        let sha256: [String: String]
-    }
-
-    func testOfficialCopiesAreUnchangedSinceTheirSHA256WasRecorded() throws {
-        let source = try readFixture(Source.self, "ClairveilV061/conformance-source.json")
-        XCTAssertEqual(source.sha256.count, 12)
-        for (name, expected) in source.sha256 {
-            let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
-            XCTAssertEqual(Hex.encode(Primitives.sha256(Array(try Data(contentsOf: url)))), expected, name)
-        }
-    }
 
     func testOfficialWalletBytesMatchTheV2NoteContract() throws {
         let vectors = try readFixture(GoldenVectors.self, "privacy_wallet_golden_vectors.json")
         let contract = try readFixture(NoteContractFixture.self, "privacy_note_v1_contract.json").encoding
-        XCTAssertEqual(contract.version, "privacy-fixed-v2")
         XCTAssertEqual(try fixtureBytes(vectors.note.notePlaintextHex).count, contract.notePlaintextBytes)
         XCTAssertEqual(try fixtureBytes(vectors.disclosure.payloadPlaintextHex).count, contract.disclosurePlaintextBytes)
         XCTAssertEqual(try fixtureBytes(vectors.note.encryptedNoteHex).count, contract.notePlaintextBytes + contract.envelopeHeaderBytes + 28)

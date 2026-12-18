@@ -42,7 +42,7 @@ final class AuditFieldGoldenTests: XCTestCase {
 
     private struct PrepareRejectFixture: Decodable {
         struct Case: Decodable {
-            let name, base, goError: String
+            let name, base: String
             let root: String?
             let nullifiers: [String]?
             let outputs: [ContextFixture.Output]?
@@ -97,7 +97,6 @@ final class AuditFieldGoldenTests: XCTestCase {
         let envelope: String
         let ownerIntent: String
         let spendScalar: String
-        let nonceSeed: String
         let nonce: String
         let signature: String
     }

@@ -24,8 +24,6 @@ private struct DisclosureBlindingContract: Decodable {
         let valid: Bool
         let errorCode, errorField: String
     }
-    let schemaVersion: String
-    let invariantId: String
     let errorCodes: [String]
     let vectors: [Vector]
 }
@@ -46,8 +44,6 @@ final class DisclosureBlindingContractTests: XCTestCase {
         let contract = try readFixture(DisclosureBlindingContract.self, contractName)
         let scope = try XCTUnwrap(try rawFixture(contractName)["scope"] as? [String: Any])
 
-        XCTAssertEqual(contract.schemaVersion, "v1")
-        XCTAssertEqual(contract.invariantId, "DISCLOSURE-BLINDING-SEPARATION")
         XCTAssertEqual(scope["joinsplit_2x2_disclosure_output_index"] as? Int, transferDisclosureRecipientOutputIndex)
         XCTAssertEqual(contract.errorCodes.map(ClairveilErrorCode.init(rawValue:)), [
             ClairveilErrorCode.disclosureBlindingInvalidPolicy,

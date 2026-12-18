@@ -66,12 +66,6 @@ final class AddressDecodingTests: XCTestCase {
         }
     }
 
-    func testAStandardAccountAddressInUppercaseIsNotCanonical() throws {
-        let address = try account(byteCount: Self.standardAccountByteCount)
-        XCTAssertEqual(try privacyAccountAddress(address, prefix: StubChain.accountPrefix), address)
-        XCTAssertThrowsError(try privacyAccountAddress(address.uppercased(), prefix: StubChain.accountPrefix))
-    }
-
     func testAnEVMHexAccountIsNotAPrivacyAccountAddress() {
         XCTAssertThrowsError(try privacyAccountAddress(Self.evmAddressHex, prefix: StubChain.accountPrefix))
     }

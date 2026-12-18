@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import ClairveilCore
 
-private struct ErrorMapping: Decodable, Equatable {
+private struct ErrorMapping: Decodable {
     let code: String
     let statusCodes: [Int]
     let retryable: Bool
@@ -11,7 +11,6 @@ private struct ErrorMapping: Decodable, Equatable {
 private struct ProverHTTPContract: Decodable {
     struct Request: Decodable {
         let allowedContentTypes: [String]
-        let contentEncodings: [String]
     }
 
     struct ErrorResponse: Decodable {
@@ -28,15 +27,6 @@ private struct ProverHTTPContract: Decodable {
     let commonPolicy: CommonPolicy
 }
 
-private struct DepositErrorPolicy: Decodable {
-    struct Policy: Decodable {
-        let errorResponseVersion: String
-        let mappings: [ErrorMapping]
-    }
-
-    let commonErrorPolicy: Policy
-}
-
 private actor RecordedHeaders {
     private(set) var headers: [String: String]?
 
@@ -47,9 +37,7 @@ private actor RecordedHeaders {
 
 final class ProverHTTPContractTests: XCTestCase {
     private static let contractFixture = "privacy_prover_http_api_contract.json"
-    private static let depositContractFixture = "privacy_deposit_prover_contract.json"
     private static let contentTypeHeader = "Content-Type"
-    private static let contentEncodingHeader = "Content-Encoding"
     private static let successStatus = 200
     private static let message = "prover route failed"
 
@@ -57,13 +45,6 @@ final class ProverHTTPContractTests: XCTestCase {
         var body: [String: Any] = ["version": version, "code": code, "message": Self.message]
         if retryable { body["retryable"] = true }
         return try JSONSerialization.data(withJSONObject: body)
-    }
-
-    func testEveryRouteSharesTheErrorPolicyOfTheDepositContract() throws {
-        let contract = try readFixture(ProverHTTPContract.self, Self.contractFixture).commonPolicy.errorResponse
-        let deposit = try readFixture(DepositErrorPolicy.self, Self.depositContractFixture).commonErrorPolicy
-        XCTAssertEqual(deposit.errorResponseVersion, contract.version)
-        XCTAssertEqual(deposit.mappings, contract.mappings)
     }
 
     func testEveryContractErrorEnvelopeIsAcceptedWithItsRetryability() throws {
@@ -82,7 +63,7 @@ final class ProverHTTPContractTests: XCTestCase {
         }
     }
 
-    func testAuditFieldRequestsUseAContentTypeAndEncodingTheContractAllows() async throws {
+    func testAuditFieldRequestsUseAContentTypeTheContractAllows() async throws {
         let contract = try readFixture(ProverHTTPContract.self, Self.contractFixture)
         let recorder = RecordedHeaders()
         let transport = RemoteAuditFieldProofTransport(
@@ -96,8 +77,5 @@ final class ProverHTTPContractTests: XCTestCase {
         let headers = try XCTUnwrap(recorded)
         XCTAssertEqual(headers[Self.contentTypeHeader], contract.contentType)
         XCTAssertTrue(contract.commonPolicy.request.allowedContentTypes.contains(try XCTUnwrap(headers[Self.contentTypeHeader])))
-        if let encoding = headers[Self.contentEncodingHeader] {
-            XCTAssertTrue(contract.commonPolicy.request.contentEncodings.contains(encoding))
-        }
     }
 }

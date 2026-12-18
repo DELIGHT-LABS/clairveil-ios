@@ -40,11 +40,8 @@ func linkedClairveilVersion(t *testing.T) string {
 
 func assertSourcePin(t *testing.T, pin sourcePin) {
 	t.Helper()
-	if version := linkedClairveilVersion(t); pin.Tag != version {
-		t.Errorf("source tag: fixture %q, linked go module %q", pin.Tag, version)
-	}
-	if pin.Repository != repositoryURLScheme+clairveilModulePath {
-		t.Errorf("source repository: fixture %q, linked go module %q", pin.Repository, clairveilModulePath)
+	if expected := pinnedSource(t); pin != expected {
+		t.Errorf("source pin: fixture %+v, linked go module %+v", pin, expected)
 	}
 }
 

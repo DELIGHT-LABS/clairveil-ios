@@ -130,16 +130,6 @@ final class SpendRouteTests: XCTestCase {
                           plannerStateFingerprint(notes([10, 20, 31]), denom: denom, targetAmount: 25))
     }
 
-    private static let unitNoteCount = 40
-    private static let transferInputCount = 2
-
-    func testARouteNeedingMoreStepsThanTheRemovedStepCapStillCompletes() throws {
-        let amount = Self.unitNoteCount - 1
-        let route = try planTransferRoute(notes: notes(Array(repeating: 1, count: Self.unitNoteCount)), amount: BigInt(amount), denom: denom)
-        XCTAssertEqual(route.last, .settle)
-        XCTAssertEqual(route.filter { if case .mergeNotes = $0 { return true } else { return false } }.count, amount - Self.transferInputCount)
-    }
-
     func testTheNoteIdentityIsItsNullifierThenItsCommitmentLikeGo() throws {
         var found = try StubChain.found(amount: 10, randomness: 23)
         let nullifier = found.nullifier

@@ -66,7 +66,7 @@ final class BroadcastAttemptTests: XCTestCase {
         try ledger.reserve([
             AuditBindingScenario.input("r-stale", audit: stale),
             AuditBindingScenario.input("r-fresh", audit: fresh),
-            AuditBindingScenario.input("r-legacy", audit: nil),
+            AuditBindingScenario.input("r-unaudited", audit: nil),
             AuditBindingScenario.input("r-proving", audit: stale),
         ], now: now)
         let lease = try ledger.acquireLease("r-proving", owner: ReservationScenario.worker, ttl: ReservationScenario.leaseTTL, requiredStatus: .reserved, now: now)
@@ -76,7 +76,7 @@ final class BroadcastAttemptTests: XCTestCase {
         XCTAssertEqual(released.map(\.reservationID), ["r-stale"])
         XCTAssertEqual(ledger.reservations["r-stale"]?.status, .released)
         XCTAssertEqual(ledger.reservations["r-fresh"]?.status, .reserved)
-        XCTAssertEqual(ledger.reservations["r-legacy"]?.status, .reserved)
+        XCTAssertEqual(ledger.reservations["r-unaudited"]?.status, .reserved)
         XCTAssertEqual(ledger.reservations["r-proving"]?.status, .proving)
 
         let afterExpiry = try ledger.releaseStaleAuditReservations(current, now: expiry)

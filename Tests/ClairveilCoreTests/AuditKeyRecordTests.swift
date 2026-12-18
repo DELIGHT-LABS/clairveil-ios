@@ -38,8 +38,6 @@ final class AuditKeyRecordTests: XCTestCase {
             let record: String
             let epoch: UInt64
             let activationHeight: UInt64
-            let registeredHeight: UInt64
-            let originKind: UInt8
         }
 
         let auditKey: String

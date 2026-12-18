@@ -23,7 +23,6 @@ struct CosmosTxFixture: Decodable {
     let gasLimit: UInt64
     let privateKeyHex: String
     let publicKeyHex: String
-    let accountPrefix: String
     let accountAddress: String
     let cases: [Case]
 
@@ -34,4 +33,3 @@ struct CosmosTxFixture: Decodable {
         return try decoder.decode(CosmosTxFixture.self, from: try Data(contentsOf: url))
     }
 }
-

@@ -25,7 +25,6 @@ final class WalletGoldenVectorsTests: XCTestCase {
 
     func testGoWalletGoldenVectorsMatchRootSeedKeysAndShieldedAddresses() throws {
         let vectors = try readFixture(GoldenVectors.self, "privacy_wallet_golden_vectors.json")
-        XCTAssertEqual(vectors.schemaVersion, "v2")
 
         for (root, identity) in [
             (vectors.senderRootSeed, vectors.sender),

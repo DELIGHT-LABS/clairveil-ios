@@ -3,7 +3,7 @@ import XCTest
 @testable import ClairveilCosmos
 
 final class CosmosTransactionVectorTests: XCTestCase {
-    func testTransactionsMatchTheGoMarshalAndSignature() async throws {
+    func testTransactionsMatchTheGoMarshalAndSignature() throws {
         let fixture = try CosmosTxFixture.load()
         let signer = LocalCosmosSigner(privateKey: try Hex.decode(fixture.privateKeyHex, label: "private key"))
         let publicKey = try signer.publicKey()

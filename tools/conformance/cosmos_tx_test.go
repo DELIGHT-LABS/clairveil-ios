@@ -39,7 +39,6 @@ type cosmosTxFixtureModel struct {
 	GasLimit      uint64         `json:"gas_limit"`
 	PrivateKeyHex string         `json:"private_key_hex"`
 	PublicKeyHex  string         `json:"public_key_hex"`
-	AccountPrefix string         `json:"account_prefix"`
 	AccountAddr   string         `json:"account_address"`
 	Cases         []cosmosTxCase `json:"cases"`
 }
@@ -96,7 +95,6 @@ func generateCosmosTransactions(t *testing.T) any {
 		GasLimit:      cosmosTxGasLimit,
 		PrivateKeyHex: cosmosTxPrivateKeyHex,
 		PublicKeyHex:  hex.EncodeToString(key.PubKey().Bytes()),
-		AccountPrefix: cosmosTxAccountPrefix,
 		AccountAddr:   accountAddress,
 	}
 	for _, message := range messages.Cases {

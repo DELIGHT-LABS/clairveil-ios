@@ -3,10 +3,8 @@ import XCTest
 @testable import ClairveilCore
 
 private struct NoteReservationContract: Decodable {
-    struct BatchReserve: Decodable { let atomic: Bool }
     struct LookupKey: Decodable {
         struct Vector: Decodable { let indexKeyUtf8, nullifierUtf8, lookupKeyHex: String }
-        let algorithm: String
         let testVectors: [Vector]
     }
     struct LeasePreconditions: Decodable { let tokenRequiredFor: [[String]] }
@@ -15,11 +13,9 @@ private struct NoteReservationContract: Decodable {
         let nullifierSpent, evidenceMatchesExpectedValues: Bool
         let noteStatus, operationStatus: String
     }
-    let version: Int
     let activeReservationStatuses: [String]
     let allowedTransitions, rejectedTransitions: [[String]]
     let activeUniqueKey: [String]
-    let batchReserve: BatchReserve
     let nullifierLookupKey: LookupKey
     let leaseTransitionPreconditions: LeasePreconditions
     let successEvidenceRequired: [String]
@@ -43,9 +39,7 @@ private struct Transition: Hashable {
 
 final class NoteReservationContractTests: XCTestCase {
     private func contract() throws -> NoteReservationContract {
-        let contract = try readFixture(NoteReservationContract.self, "privacy_note_reservation_contract.json")
-        XCTAssertEqual(contract.version, 1)
-        return contract
+        try readFixture(NoteReservationContract.self, "privacy_note_reservation_contract.json")
     }
 
     private func statuses(_ contract: NoteReservationContract) throws -> [NoteReservationStatus] {
@@ -81,7 +75,6 @@ final class NoteReservationContractTests: XCTestCase {
 
     func testNullifierLookupKeyReproducesTheVectors() throws {
         let lookup = try contract().nullifierLookupKey
-        XCTAssertEqual(lookup.algorithm, "HMAC-SHA256")
         XCTAssertFalse(lookup.testVectors.isEmpty)
         for vector in lookup.testVectors {
             XCTAssertEqual(try nullifierLookupKey(indexKey: Array(vector.indexKeyUtf8.utf8), nullifier: Array(vector.nullifierUtf8.utf8)),
@@ -90,7 +83,6 @@ final class NoteReservationContractTests: XCTestCase {
     }
 
     func testBatchReserveCreatesNothingWhenOneInputIsInvalid() async throws {
-        XCTAssertTrue(try contract().batchReserve.atomic)
         var ledger = ReservationLedger()
         try ledger.reserve([ReservationScenario.input("held", lookupKey: "lk-1")], now: ReservationScenario.now)
         let before = ledger

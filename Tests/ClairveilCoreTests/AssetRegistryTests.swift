@@ -43,7 +43,6 @@ final class AssetRegistryTests: XCTestCase {
     func testStoredNoteRejectsARegistryEntryForAnotherAsset() throws {
         let found = try StubChain.found(amount: 7, randomness: 23, denom: "uother")
         XCTAssertThrowsError(try serializeFoundNote(found, asset: AssetRegistryEntryV1(canonicalDenom: StubChain.denom, assetID: assetID))) {
-            XCTAssertEqual(($0 as? ClairveilError)?.code, ClairveilErrorCode.invalidArgument)
             assertClairveilFailure($0, .invalidArgument, "note asset id does not match registry asset \(StubChain.denom)")
         }
     }

@@ -73,7 +73,6 @@ final class PrivacyEventV2Tests: XCTestCase {
             XCTAssertEqual((error as? ClairveilError)?.code, ClairveilErrorCode.malformedResponse)
         }
     }
-
 }
 
 private final class EventV2URLProtocol: URLProtocol {

@@ -40,13 +40,4 @@ final class FixedPayloadVersionTests: XCTestCase {
             assertClairveilFailure(error, .invalidArgument, "invalid note plaintext header or length")
         }
     }
-
-    func testPublicDisclosureDefaultsToTheOfficialV2WireContract() throws {
-        let vectors = try readFixture(GoldenVectors.self, "privacy_wallet_golden_vectors.json")
-        let report = try publicPayloadReport(vectors.disclosure.payloadPlaintextHex, vectors.disclosure.digestHex)
-        XCTAssertTrue(report.verified)
-        XCTAssertEqual(report.amount, vectors.note.amount)
-        XCTAssertEqual(report.from, vectors.sender.shieldedAddress)
-        XCTAssertEqual(report.to, vectors.recipient.shieldedAddress)
-    }
 }

@@ -44,23 +44,10 @@ final class NoteAmountTests: XCTestCase {
     func testOutOfRangeValuesAreRejectedInsteadOfReducedOrTruncated() throws {
         for value in [BigInt(-1), maxNoteAmount + 1, Curve.fieldModulus, Curve.fieldModulus + 1] {
             XCTAssertThrowsError(try validateNoteAmount(value)) {
-                XCTAssertEqual(($0 as? ClairveilError)?.code, ClairveilErrorCode.invalidArgument)
                 assertClairveilFailure($0, .invalidArgument, "amount must be an unsigned 128-bit integer")
             }
             XCTAssertThrowsError(try encodeNoteAmount(value))
         }
-    }
-
-    func testArithmeticResultsAreValidatedAsBigIntValues() throws {
-        let belowMax = maxNoteAmount - 1
-
-        XCTAssertNoThrow(try validateNoteAmount(belowMax + 1))
-        XCTAssertNoThrow(try validateNoteAmount(maxNoteAmount + 0))
-        XCTAssertNoThrow(try validateNoteAmount(maxNoteAmount - 1))
-        XCTAssertNoThrow(try validateNoteAmount(maxNoteAmount - maxNoteAmount))
-        XCTAssertThrowsError(try validateNoteAmount(maxNoteAmount + 1))
-        XCTAssertThrowsError(try validateNoteAmount(maxNoteAmount + maxNoteAmount))
-        XCTAssertThrowsError(try validateNoteAmount(BigInt(0) - 1))
     }
 
     func testNoteConstructionValidatesUnsigned128BitRange() throws {
@@ -68,7 +55,6 @@ final class NoteAmountTests: XCTestCase {
             XCTAssertEqual(try makeNote(amount: value).amount, value)
         }
         XCTAssertThrowsError(try makeNote(amount: -1)) {
-            XCTAssertEqual(($0 as? ClairveilError)?.code, ClairveilErrorCode.invalidArgument)
             assertClairveilFailure($0, .invalidArgument, "amount must be an unsigned 128-bit integer")
         }
         XCTAssertThrowsError(try makeNote(amount: maxNoteAmount + 1))

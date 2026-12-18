@@ -1,11 +1,6 @@
 import ClairveilCore
 
-struct NullifierStatus: Decodable {
-    let used: Bool
-}
-
 struct GoldenVectors: Decodable {
-    let schemaVersion: String
     let senderRootSeed: RootSeed
     let recipientRootSeed: RootSeed
     let sender: Identity
@@ -35,7 +30,6 @@ struct GoldenVectors: Decodable {
     struct NoteFixture: Decodable {
         let amount: String
         let denom: String
-        let memo: String
         let notePlaintextHex: String
         let encryptedNoteHex: String
         let commitmentHex: String
@@ -49,7 +43,6 @@ struct GoldenVectors: Decodable {
 
     struct DisclosureFixture: Decodable {
         let policy: String
-        let mode: String
         let payloadPlaintextHex: String
         let ciphertextHex: String
         let digestHex: String
@@ -81,7 +74,6 @@ struct BrowserSignerContract: Decodable {
         }
 
         struct SignRequest: Decodable {
-            let method: String
             let messageHex: String
         }
 
@@ -139,7 +131,6 @@ struct ReadonlyReferenceBundle: Decodable {
 }
 
 struct BN254ProofFrameVectors: Decodable {
-    let source: [String: String]
     let vectors: [Vector]
 
     struct Vector: Decodable {

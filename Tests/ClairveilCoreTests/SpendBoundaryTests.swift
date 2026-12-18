@@ -10,7 +10,6 @@ final class SpendBoundaryTests: XCTestCase {
     func testPreparerRejectsNonPositiveSpendExpiry() throws {
         for seconds in [0, -1] {
             XCTAssertThrowsError(try StubChain.preparer(try StubLedger(), spendExpirySeconds: seconds)) {
-                XCTAssertEqual(($0 as? ClairveilError)?.code, ClairveilErrorCode.invalidArgument)
                 assertClairveilFailure($0, .invalidArgument, "spend expiry seconds must be positive")
             }
         }

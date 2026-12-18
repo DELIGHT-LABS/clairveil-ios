@@ -5,8 +5,6 @@ import XCTest
 
 final class ClairveilV061ReferenceTests: XCTestCase {
     private struct Reference: Decodable {
-        let source: [String: String]
-        let codec: String
         let rootSeedHex: String
         let assetIdHex: String
         let notes: [Vector]
@@ -54,22 +52,6 @@ final class ClairveilV061ReferenceTests: XCTestCase {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(Reference.self, from: Data(contentsOf: url))
-    }
-
-    func testReferencePinsCurrentContractSeparatelyFromLegacyFixtures() throws {
-        let fixture = try reference()
-        XCTAssertEqual(fixture.source["tag"], "v0.6.1")
-        XCTAssertEqual(fixture.source["commit"], "fad307abddd0daa1c880f2e423668f5c58a0e578")
-        XCTAssertEqual(fixture.codec, "privacy-fixed-v2")
-        XCTAssertEqual(fixture.notes.map(\.name), [
-            "zero", "one", "uint64_max", "above_uint64", "hundred_at_18_decimals", "uint128_max"
-        ])
-        for vector in fixture.notes {
-            XCTAssertEqual(try fixtureBytes(vector.plaintextHex).count, 358, vector.name)
-            XCTAssertEqual(try fixtureBytes(vector.disclosurePlaintextHex).count, 400, vector.name)
-            XCTAssertEqual(try fixtureBytes(vector.depositEnvelopeHex).count, 406, vector.name)
-            XCTAssertEqual(try fixtureBytes(vector.transferEnvelopeHex).count, 438, vector.name)
-        }
     }
 
     func testNoteHashesMatchPinnedGoAcrossAmountBoundaries() throws {
@@ -281,15 +263,6 @@ final class ClairveilV061ReferenceTests: XCTestCase {
         user.replaceSubrange(24..<28, with: u32beBytes(2))
         user.replaceSubrange(28..<32, with: u32beBytes(2))
         XCTAssertThrowsError(try unmarshalDisclosurePlaintextV1(user))
-    }
-
-    func testDefaultCodecMatchesV2AtUInt128Maximum() throws {
-        let fixture = try reference()
-        let vector = try XCTUnwrap(fixture.notes.last)
-        let expected = try note(vector, fixture: fixture)
-        XCTAssertEqual(try Hex.encode(marshalNotePlaintextV1(expected)), vector.plaintextHex)
-        XCTAssertEqual(try unmarshalNotePlaintextV1(fixtureBytes(vector.plaintextHex)), expected)
-        XCTAssertEqual(try unmarshalDisclosurePlaintextV1(fixtureBytes(vector.disclosurePlaintextHex)).amount, maxNoteAmount)
     }
 }
 

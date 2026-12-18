@@ -28,7 +28,9 @@ private struct LiveEnvironment {
             throw XCTSkip("set \(Self.liveFlag)=\(Self.enabled) to run against a local Clairveil chain")
         }
         func required(_ name: String) throws -> String {
-            guard let value = variables[name], !value.isEmpty else { throw XCTSkip("set \(name)") }
+            guard let value = variables[name], !value.isEmpty else {
+                throw ClairveilError(code: .invalidArgument, message: "set \(name)")
+            }
             return value
         }
         let host = try required("CLAIRVEIL_HOST")

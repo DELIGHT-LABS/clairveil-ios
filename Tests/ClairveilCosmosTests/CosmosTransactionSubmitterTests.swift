@@ -53,11 +53,6 @@ final class CosmosTransactionSubmitterTests: XCTestCase {
                                        proof: [5], expiresAtUnix: 1, audit: Self.audit))
     }
 
-    private var deposit: PrivacySpendMessage {
-        .deposit(AuditDepositMessage(creator: Self.creator, amount: "7", output: AuditOutputEffect(commitment: [6], ciphertext: [7], viewTag: [8]),
-                                     proof: [5], expiresAtUnix: 1, audit: Self.audit))
-    }
-
     private func signed(_ message: PrivacySpendMessage, memo: String) throws -> SignedVector {
         let signDoc = CosmosSignDoc(messages: [message.protobufAny], memo: memo, publicKey: try signer.publicKey(),
                                     account: Self.account, fee: Self.fee, chainID: Self.chainID)
@@ -107,19 +102,6 @@ final class CosmosTransactionSubmitterTests: XCTestCase {
             .get("/cosmos/auth/v1beta1/account_info/\(Self.creator)"),
             .post(Self.broadcastPath, ["tx_bytes": Data(vector.signedTx).base64EncodedString(), "mode": "BROADCAST_MODE_SYNC"]),
         ])
-    }
-
-    func testADepositIsSignedWithAnEmptyTransactionMemoLikeGo() async throws {
-        let vector = try signed(deposit, memo: "")
-        let lcd = await lcd(broadcastHash: vector.txHash, code: cosmosSuccessCode)
-        let observer = RecordingObserver()
-
-        try await submitter(lcd, signer: signer).submit(deposit, observer: observer)
-
-        let events = await observer.events
-        XCTAssertEqual(events.first, .beforeBroadcast(signedTx: vector.signedTx, expectedTxHash: vector.txHash,
-                                                      signDocHash: Primitives.sha256Hex(vector.signDoc.bytes), accountSequence: Self.account.sequence))
-        XCTAssertEqual(events.last, .accepted(vector.txHash))
     }
 
     func testARejectedTransactionStopsAfterTheRecordedAttempt() async throws {

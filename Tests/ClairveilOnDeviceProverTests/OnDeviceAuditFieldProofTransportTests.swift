@@ -8,9 +8,7 @@ import XCTest
 final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
     private static let artifactDirectoryEnv = "CLAIRVEIL_AUDIT_ARTIFACT_DIR"
     private static let fixtureDirectoryEnv = "AUDITFIELDPROVER_FIXTURE_DIR"
-    private static let restBaseURLEnv = "CLAIRVEIL_LCD_URL"
     private static let keyRecordsEnv = "CLAIRVEIL_AUDIT_KEY_RECORDS"
-    private static let chainIDEnv = "CLAIRVEIL_CHAIN_ID"
     private static let denomEnv = "CLAIRVEIL_DENOM"
     private static let accountPrefixEnv = "CLAIRVEIL_ACCOUNT_PREFIX"
     private static let manifestName = "privacy_zk_manifest.json"
@@ -187,18 +185,9 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
     }
 
     private func auditChain(manifest: Data) throws -> (rest: ClairveilPrivacyREST, trust: ClairveilNetworkTrust) {
-        let variables = ProcessInfo.processInfo.environment
-        switch (variables[Self.restBaseURLEnv], variables[Self.keyRecordsEnv]) {
-        case let (restBaseURL?, nil):
-            return (ClairveilPrivacyREST(restBaseURL: restBaseURL, transport: URLSessionHTTPTransport(session: .shared)), try pinnedTrust())
-        case let (nil, keyRecords?):
-            let chain = try LocalAuditChain(keyRecords: URL(fileURLWithPath: keyRecords), manifest: manifest, denom: try environment(Self.denomEnv))
-            return (ClairveilPrivacyREST(restBaseURL: LocalAuditChain.restBaseURL, transport: chain), chain.trust)
-        case (nil, nil):
-            throw XCTSkip("set \(Self.restBaseURLEnv) for a running chain or \(Self.keyRecordsEnv) for a local audit snapshot")
-        case (.some, .some):
-            throw ClairveilError(code: .invalidArgument, message: "set only one of \(Self.restBaseURLEnv) and \(Self.keyRecordsEnv)")
-        }
+        let chain = try LocalAuditChain(keyRecords: URL(fileURLWithPath: try environment(Self.keyRecordsEnv)), manifest: manifest,
+                                        denom: try environment(Self.denomEnv))
+        return (ClairveilPrivacyREST(restBaseURL: LocalAuditChain.restBaseURL, transport: chain), chain.trust)
     }
 
     private func spentNotes(count: Int, keys: ClairveilKeySet, denom: String) throws -> [AuditSpentNote] {
@@ -214,10 +203,6 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
                 path: [leaves[1 - index]] + (1..<noteTreeDepthV1).map { empty[$0] },
                 pathHelper: [index] + Array(repeating: 0, count: noteTreeDepthV1 - 1)))
         }
-    }
-
-    private func pinnedTrust() throws -> ClairveilNetworkTrust {
-        ClairveilNetworkTrust(chainID: try environment(Self.chainIDEnv))
     }
 
     private func environment(_ name: String) throws -> String {
