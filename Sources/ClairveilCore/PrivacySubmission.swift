@@ -9,21 +9,30 @@ public protocol PrivacyTransactionSubmitter {
     func submit(_ message: PrivacySpendMessage, observer: any PrivacySubmissionObserver) async throws
 }
 
+typealias ChainClock = () async throws -> Date
+
 public final class ClairveilPreparedOperation {
     public let message: PrivacySpendMessage
     let leases: [LeasedReservation]
     let store: any ReservationStore
-    let leasePolicy: ReservationLeasePolicy
+    let leaseTTL: TimeInterval
     let clock: ClairveilClock
+    let chainTime: ChainClock
     private let submission = OneShotSubmission()
 
     init(message: PrivacySpendMessage, leases: [LeasedReservation], store: any ReservationStore,
-         leasePolicy: ReservationLeasePolicy, clock: @escaping ClairveilClock) {
+         leaseTTL: TimeInterval, clock: @escaping ClairveilClock, chainTime: @escaping ChainClock) {
         self.message = message
         self.leases = leases
         self.store = store
-        self.leasePolicy = leasePolicy
+        self.leaseTTL = leaseTTL
         self.clock = clock
+        self.chainTime = chainTime
+    }
+
+    public func discard() async throws {
+        try submission.claim()
+        try await store.update { try $0.replan(leases, from: .proofReady, now: clock()) }
     }
 
     public func submit(via submitter: some PrivacyTransactionSubmitter) async throws -> String {
@@ -31,30 +40,50 @@ public final class ClairveilPreparedOperation {
         try await store.update { ledger in
             let now = clock()
             for lease in leases {
-                _ = try ledger.heartbeatLease(lease.reservationID, leaseToken: lease.leaseToken, ttl: leasePolicy.ttl, requiredStatus: .proofReady, now: now)
+                _ = try ledger.heartbeatLease(lease.reservationID, leaseToken: lease.leaseToken, ttl: leaseTTL, requiredStatus: .proofReady, now: now)
             }
         }
         let ledger = LedgerSubmissionJournal(leases: leases, expiresAt: message.expiresAt, store: store, clock: clock)
         do {
-            return try await submission.submit(message, via: submitter, journal: ledger)
+            return try await submission.submit(message, via: submitter, journal: ledger, chainTime: chainTime)
         } catch {
-            try await ledger.settle(after: error)
+            try? await ledger.settle(after: error)
             throw error
         }
     }
 }
 
+public struct DepositBroadcast: Codable, Equatable, Sendable {
+    public let txHash: String
+    public let expiresAt: Date
+}
+
+public enum DepositSubmission: Sendable {
+    case accepted(DepositBroadcast)
+    case unknown(DepositBroadcast, any Error)
+}
+
 public final class ClairveilPreparedDeposit {
     public let message: PrivacySpendMessage
+    let chainTime: ChainClock
     private let submission = OneShotSubmission()
 
-    init(message: AuditDepositMessage) {
+    init(message: AuditDepositMessage, chainTime: @escaping ChainClock) {
         self.message = .deposit(message)
+        self.chainTime = chainTime
     }
 
-    public func submit(via submitter: some PrivacyTransactionSubmitter) async throws -> String {
+    public func submit(via submitter: some PrivacyTransactionSubmitter,
+                       recordingBroadcast record: @escaping @Sendable (DepositBroadcast) async throws -> Void) async throws -> DepositSubmission {
         try submission.claim()
-        return try await submission.submit(message, via: submitter, journal: nil)
+        let journal = DepositSubmissionJournal(expiresAt: message.expiresAt, record: record)
+        do {
+            let txHash = try await submission.submit(message, via: submitter, journal: journal, chainTime: chainTime)
+            return .accepted(DepositBroadcast(txHash: txHash, expiresAt: message.expiresAt))
+        } catch {
+            guard let broadcast = await journal.broadcast else { throw error }
+            return .unknown(broadcast, error)
+        }
     }
 }
 
@@ -66,14 +95,15 @@ private final class OneShotSubmission {
         lock.lock()
         defer { lock.unlock() }
         guard !claimed else {
-            throw ClairveilError(code: .invalidSubmission, message: "the prepared operation was already submitted")
+            throw ClairveilError(code: .invalidSubmission, message: "the prepared operation was already submitted or discarded")
         }
         claimed = true
     }
 
     func submit(_ message: PrivacySpendMessage, via submitter: some PrivacyTransactionSubmitter,
-                journal: (any PrivacySubmissionObserver)?) async throws -> String {
-        let tracker = SubmissionTracker(journal: journal)
+                journal: any PrivacySubmissionObserver, chainTime: @escaping ChainClock) async throws -> String {
+        let tracker = SubmissionTracker(journal: journal, expiresAt: message.expiresAt, chainTime: chainTime)
+        try await tracker.requireUnexpired()
         try await submitter.submit(message, observer: tracker)
         return try await tracker.acceptedTxHash()
     }
@@ -86,11 +116,21 @@ private actor SubmissionTracker: PrivacySubmissionObserver {
         case accepted(String)
     }
 
-    private let journal: (any PrivacySubmissionObserver)?
+    private let journal: any PrivacySubmissionObserver
+    private let expiresAt: Date
+    private let chainTime: ChainClock
     private var phase = Phase.signing
 
-    init(journal: (any PrivacySubmissionObserver)?) {
+    init(journal: any PrivacySubmissionObserver, expiresAt: Date, chainTime: @escaping ChainClock) {
         self.journal = journal
+        self.expiresAt = expiresAt
+        self.chainTime = chainTime
+    }
+
+    func requireUnexpired() async throws {
+        guard try await chainTime() < expiresAt else {
+            throw ClairveilError(code: .submissionExpired, message: "the chain reached the message expiry \(expiresAt) before the broadcast")
+        }
     }
 
     func beforeBroadcast(signedTx: [UInt8], expectedTxHash: String, signDocHash: String?, accountSequence: UInt64?) async throws {
@@ -100,7 +140,8 @@ private actor SubmissionTracker: PrivacySubmissionObserver {
         guard let txHash = normalizedTxIdentity(expectedTxHash) else {
             throw ClairveilError(code: .invalidSubmission, message: "a broadcast attempt requires the expected tx hash")
         }
-        try await journal?.beforeBroadcast(signedTx: signedTx, expectedTxHash: expectedTxHash, signDocHash: signDocHash, accountSequence: accountSequence)
+        try await requireUnexpired()
+        try await journal.beforeBroadcast(signedTx: signedTx, expectedTxHash: txHash, signDocHash: signDocHash, accountSequence: accountSequence)
         phase = .attempted(txHash: txHash)
     }
 
@@ -111,7 +152,7 @@ private actor SubmissionTracker: PrivacySubmissionObserver {
         guard normalizedTxIdentity(txHash) == expected else {
             throw ClairveilError(code: .invalidSubmission, message: "accepted tx hash \(txHash) differs from the signed tx hash \(expected)")
         }
-        try await journal?.accepted(txHash: expected)
+        try await journal.accepted(txHash: expected)
         phase = .accepted(expected)
     }
 
@@ -121,6 +162,25 @@ private actor SubmissionTracker: PrivacySubmissionObserver {
         }
         return txHash
     }
+}
+
+private actor DepositSubmissionJournal: PrivacySubmissionObserver {
+    private let expiresAt: Date
+    private let record: @Sendable (DepositBroadcast) async throws -> Void
+    private(set) var broadcast: DepositBroadcast?
+
+    init(expiresAt: Date, record: @escaping @Sendable (DepositBroadcast) async throws -> Void) {
+        self.expiresAt = expiresAt
+        self.record = record
+    }
+
+    func beforeBroadcast(signedTx: [UInt8], expectedTxHash: String, signDocHash: String?, accountSequence: UInt64?) async throws {
+        let attempt = DepositBroadcast(txHash: expectedTxHash, expiresAt: expiresAt)
+        try await record(attempt)
+        broadcast = attempt
+    }
+
+    func accepted(txHash: String) {}
 }
 
 private actor LedgerSubmissionJournal: PrivacySubmissionObserver {
@@ -166,12 +226,7 @@ private actor LedgerSubmissionJournal: PrivacySubmissionObserver {
     func settle(after error: Error) async throws {
         guard !submitted else { return }
         guard let attempt else {
-            try await store.update { [leases, clock] ledger in
-                let now = clock()
-                for lease in leases {
-                    try ledger.replan(lease.reservationID, from: .proofReady, leaseToken: lease.leaseToken, now: now, chainTime: nil)
-                }
-            }
+            try await store.update { [leases, clock] in try $0.replan(leases, from: .proofReady, now: clock()) }
             return
         }
         try await store.update { [leases, clock] ledger in

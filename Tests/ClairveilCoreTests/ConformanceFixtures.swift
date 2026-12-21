@@ -43,6 +43,8 @@ func utf8ToHex(_ bytes: Data) -> String {
 }
 
 let proverTestTimeout: TimeInterval = 30
+let proverTestNow = Date(timeIntervalSince1970: 1_700_000_000)
+let proverTestDeadline = proverTestNow.addingTimeInterval(proverTestTimeout)
 
 struct StubProverTransport: ProverHTTPTransport {
     let respond: @Sendable (URL, ProverHTTPRequest) async throws -> ProverHTTPResponse

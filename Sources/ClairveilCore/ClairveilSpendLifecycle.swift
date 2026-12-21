@@ -3,20 +3,17 @@ import Foundation
 
 let noteReservationLookupKeyID = "clairveil-note-reservation-lookup-v1"
 private let shieldedSpendLeaseOwner = "clairveil-shielded-spend"
-private let shieldedSpendLeaseTTL: TimeInterval = 900
 private let reconciledOutputIndex = 0
 private let lostBroadcastOutcome = "the broadcast outcome was lost before it was recorded"
 private let expiredBroadcastReason = "the chain no longer accepts the unseen tx"
 
 public struct ReservationLeasePolicy: Sendable {
-    public static let shieldedSpend = ReservationLeasePolicy(owner: shieldedSpendLeaseOwner, ttl: shieldedSpendLeaseTTL)
+    public static let shieldedSpend = ReservationLeasePolicy(owner: shieldedSpendLeaseOwner)
 
     public let owner: String
-    public let ttl: TimeInterval
 
-    public init(owner: String, ttl: TimeInterval) {
+    public init(owner: String) {
         self.owner = owner
-        self.ttl = ttl
     }
 }
 
@@ -66,14 +63,18 @@ public struct ClairveilSpendLifecycle {
 
     private var clock: ClairveilClock { context.clock }
 
+    private var leaseTTL: TimeInterval { TimeInterval(context.spendExpirySeconds) }
+
     public func prepareDeposit(amount: BigInt, prover: PrivacySpendProver) async throws -> ClairveilPreparedDeposit {
         try requireSpending()
-        return ClairveilPreparedDeposit(message: try await preparer(prover).prepareDeposit(account: account, keys: keys, amount: amount))
+        return ClairveilPreparedDeposit(message: try await preparer(prover).prepareDeposit(account: account, keys: keys, amount: amount),
+                                        chainTime: context.queries.latestBlockTime)
     }
 
     public func prepareZeroDummyDeposit(prover: PrivacySpendProver) async throws -> ClairveilPreparedDeposit {
         try requireSpending()
-        return ClairveilPreparedDeposit(message: try await preparer(prover).prepareZeroDummyDeposit(account: account, keys: keys))
+        return ClairveilPreparedDeposit(message: try await preparer(prover).prepareZeroDummyDeposit(account: account, keys: keys),
+                                        chainTime: context.queries.latestBlockTime)
     }
 
     private func requireSpending() throws {
@@ -117,7 +118,8 @@ public struct ClairveilSpendLifecycle {
         try await store.update { ledger in
             try markProofReady(&ledger, proving, operationID: spend.operationID, output: message.reconciledOutput, now: clock())
         }
-        return ClairveilPreparedOperation(message: message, leases: proving.leases, store: store, leasePolicy: leasePolicy, clock: clock)
+        return ClairveilPreparedOperation(message: message, leases: proving.leases, store: store, leaseTTL: leaseTTL, clock: clock,
+                                          chainTime: context.queries.latestBlockTime)
     }
 
     public func proveRelay(_ spend: ReservedSpend, prover: PrivacySpendProver) async throws -> PreparedRelayWithdraw {
@@ -228,7 +230,7 @@ public struct ClairveilSpendLifecycle {
     }
 
     private func beginProving(_ spend: ReservedSpend) async throws -> ProvingSpend {
-        try await store.beginProving(spend, owner: leasePolicy.owner, ttl: leasePolicy.ttl, now: clock())
+        try await store.beginProving(spend, owner: leasePolicy.owner, ttl: leaseTTL, now: clock())
     }
 
     private func replanningFailure<Output>(of spend: ProvingSpend, _ prepare: () async throws -> Output) async throws -> Output {
@@ -237,12 +239,7 @@ public struct ClairveilSpendLifecycle {
         } catch let timeout as ClairveilError where timeout.code == .transportTimedOut {
             throw timeout
         } catch {
-            try await store.update { ledger in
-                let now = clock()
-                for lease in spend.leases {
-                    try ledger.replan(lease.reservationID, from: .proving, leaseToken: lease.leaseToken, now: now, chainTime: nil)
-                }
-            }
+            try? await store.update { try $0.replan(spend.leases, from: .proving, now: clock()) }
             throw error
         }
     }
@@ -333,7 +330,7 @@ public struct ClairveilSpendLifecycle {
             let attempt = ledger.operationReservations(of: current, status: .proofReady)
             let refs = try attempt.map { sibling in
                 LeasedReservation(reservationID: sibling.reservationID, leaseToken: try ledger.acquireLease(
-                    sibling.reservationID, owner: leasePolicy.owner, ttl: leasePolicy.ttl, requiredStatus: .proofReady, now: now).token)
+                    sibling.reservationID, owner: leasePolicy.owner, ttl: leaseTTL, requiredStatus: .proofReady, now: now).token)
             }
             try ledger.markBroadcastUnknown(refs, tx: current.tx, accountSequence: current.accountSequence, broadcastError: lostBroadcastOutcome, now: now)
             return try ledger.existingReservation(reservation.reservationID)
@@ -353,7 +350,7 @@ public struct ClairveilSpendLifecycle {
         try await store.update { ledger in
             let current = try ledger.existingReservation(reservation.reservationID)
             guard current.status == reservation.status, !current.holdsLiveLease(at: now) else { return }
-            let lease = try ledger.acquireLease(current.reservationID, owner: leasePolicy.owner, ttl: leasePolicy.ttl,
+            let lease = try ledger.acquireLease(current.reservationID, owner: leasePolicy.owner, ttl: leaseTTL,
                                                 requiredStatus: current.status, now: now)
             try ledger.replan(current.reservationID, from: current.status, leaseToken: lease.token, now: now, chainTime: nil)
         }

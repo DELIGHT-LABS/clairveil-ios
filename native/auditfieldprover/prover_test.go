@@ -48,6 +48,18 @@ func TestNewProverRejectsAnInvalidManifest(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestArtifactHashIsTheManifestSHA256(t *testing.T) {
+	dir := artifactDir(t)
+	prover, err := NewProver(dir)
+	require.NoError(t, err)
+	manifest, err := os.ReadFile(filepath.Join(dir, privacyzk.ArtifactManifestFile))
+	require.NoError(t, err)
+	expected := sha256.Sum256(manifest)
+	require.Equal(t, expected[:], prover.ArtifactHash())
+	prover.ArtifactHash()[0] ^= 1
+	require.Equal(t, expected[:], prover.ArtifactHash())
+}
+
 func TestDecodeWitnessBindsExactPI23(t *testing.T) {
 	inputs := make([]auditfield.Field32, publicInputCount)
 	values := make(chan any, len(inputs))

@@ -8,8 +8,9 @@ Except for the `CancellationError` of a cancelled task, every failure the SDK th
 
 ## Plan again
 
-The wallet's notes cannot cover the spend as asked.
+The spend cannot go ahead as planned.
 
+- ``ClairveilErrorCode/submissionExpired``: the message expired before it was broadcast; nothing was sent, so prepare it again.
 - ``ClairveilErrorCode/insufficientBalance``: the spendable balance is too small.
 - ``ClairveilErrorCode/zeroDummyRequired``: a helper deposit must run first; prepare it with ``ClairveilSpendLifecycle/prepareZeroDummyDeposit(prover:)``.
 - ``ClairveilErrorCode/exactNoteRequired``: a relayed withdrawal needs a note of the exact amount; run the steps of ``planWithdrawRoute(notes:amount:denom:)`` first.
@@ -17,7 +18,11 @@ The wallet's notes cannot cover the spend as asked.
 
 ## Retry later
 
-The service did not answer, was busy or has no active audit key, or the system random source failed, and nothing was broadcast: ``ClairveilErrorCode/transportFailed``, ``ClairveilErrorCode/httpStatus``, ``ClairveilErrorCode/proverBusy``, ``ClairveilErrorCode/proverUnavailable``, ``ClairveilErrorCode/auditKeyUnavailable``, ``ClairveilErrorCode/randomSourceFailed``. When it happens while proving, the spend's notes need a new plan. A ``ClairveilErrorCode/transportTimedOut`` while proving leaves the spend's notes reserved until the lease expires, because the prover may still be working.
+The service did not answer, was busy or has no active audit key, or the system random source failed: ``ClairveilErrorCode/transportFailed``, ``ClairveilErrorCode/httpStatus``, ``ClairveilErrorCode/transportTimedOut``, ``ClairveilErrorCode/proverBusy``, ``ClairveilErrorCode/proverUnavailable``, ``ClairveilErrorCode/auditKeyUnavailable``, ``ClairveilErrorCode/randomSourceFailed``. What it means for the spend depends on where it happened:
+
+- **While proving:** nothing was broadcast, and the spend's notes need a new plan. A ``ClairveilErrorCode/transportTimedOut`` leaves them reserved until the lease expires instead, because the prover may still be working.
+- **While submitting, before the broadcast:** nothing was broadcast, and the spend's notes need a new plan.
+- **While submitting, after the broadcast:** the node may have received the transaction, so its outcome is unknown. Do not submit again: reconcile a spend as the next section describes, and look a deposit up by the hash ``DepositSubmission/unknown(_:_:)`` returns.
 
 ## Reconcile
 
@@ -47,4 +52,4 @@ These come from inputs, configuration or artifacts and recur until you change th
 
 ``ClairveilErrorCode/storeUnreadable`` and ``ClairveilErrorCode/storeWriteFailed``: the directory you supplied cannot be read or written, for example while file protection keeps it locked; try again once it can be.
 
-``ClairveilErrorCode/storeCorrupt``: a file does not decode as a store of this version. ``ClairveilSpendLifecycle/syncProjection(_:scanner:lookup:progress:)`` throws it for a corrupt wallet projection; ``ClairveilSpendLifecycle/rescanProjection(_:scanner:lookup:progress:)`` discards that projection and rebuilds it from the chain. The SDK never deletes nor replaces a reservation store, corrupt or unreadable, because its reservations may guard spends still in flight.
+``ClairveilErrorCode/storeCorrupt``: a file does not decode as a store of this version. ``ClairveilSpendLifecycle/syncProjection(_:scanner:lookup:progress:)`` throws it for a corrupt wallet projection; ``ClairveilSpendLifecycle/rescanProjection(_:scanner:lookup:progress:)`` discards that projection and rebuilds it from the chain. The SDK never deletes or replaces a reservation store, corrupt or unreadable, because its reservations may guard spends still in flight.

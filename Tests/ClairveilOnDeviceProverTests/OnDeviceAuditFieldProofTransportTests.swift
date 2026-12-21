@@ -33,9 +33,9 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
             try consensusCircuitIdentity.write(to: fixtureDirectory.appendingPathComponent(OnDeviceAuditFieldProofTransportTests.circuitIdentityFixture))
         }
 
-        func exchange(_ request: Data) async throws -> Data {
+        func exchange(_ request: Data, deadline: Date) async throws -> Data {
             try request.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + OnDeviceAuditFieldProofTransportTests.requestFixtureSuffix))
-            let response = try await base.exchange(request)
+            let response = try await base.exchange(request, deadline: deadline)
             try response.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + OnDeviceAuditFieldProofTransportTests.responseFixtureSuffix))
             return response
         }
@@ -53,8 +53,8 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
             try await base.prepare(circuitID: circuitID, consensusCircuitIdentity: consensusCircuitIdentity)
         }
 
-        func exchange(_ request: Data) async throws -> Data {
-            let body = try await base.exchange(request)
+        func exchange(_ request: Data, deadline: Date) async throws -> Data {
+            let body = try await base.exchange(request, deadline: deadline)
             var response = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             guard let firstProof else {
                 firstProof = response[OnDeviceAuditFieldProofTransportTests.proofField]
@@ -80,6 +80,27 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
 
         XCTAssertThrowsError(try OnDeviceAuditProofVerifier(artifactDirectory: empty)) {
             XCTAssertEqual(($0 as? ClairveilError)?.code, .proverUnavailable)
+        }
+    }
+
+    func testTheTransportReportsTheSHA256OfItsManifest() throws {
+        let artifactDirectory = URL(fileURLWithPath: try environment(Self.artifactDirectoryEnv), isDirectory: true)
+        let manifest = try Data(contentsOf: artifactDirectory.appendingPathComponent(Self.manifestName))
+
+        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory)
+
+        XCTAssertEqual(transport.artifactHash, Data(SHA256.hash(data: manifest)))
+    }
+
+    func testARequestPastItsDeadlineIsNotProved() async throws {
+        let artifactDirectory = URL(fileURLWithPath: try environment(Self.artifactDirectoryEnv), isDirectory: true)
+        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory)
+
+        do {
+            _ = try await transport.exchange(Data(), deadline: .distantPast)
+            XCTFail("a request past its deadline must not be proved")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error, ClairveilError.proverDeadlineExceeded)
         }
     }
 

@@ -8,9 +8,11 @@ private struct ScriptedSubmitter: PrivacyTransactionSubmitter {
     let broadcasts: Bool
     let acceptedHash: String?
     let fails: Bool
+    var signing: @Sendable () async -> Void = {}
     var afterAttempt: @Sendable () async -> Void = {}
 
     func submit(_ message: PrivacySpendMessage, observer: any PrivacySubmissionObserver) async throws {
+        await signing()
         if broadcasts {
             try await observer.beforeBroadcast(signedTx: SpendLifecycleScenario.signedTx, expectedTxHash: ReservationScenario.txHash.uppercased(),
                                                signDocHash: nil, accountSequence: SpendLifecycleScenario.sequence)
@@ -20,26 +22,6 @@ private struct ScriptedSubmitter: PrivacyTransactionSubmitter {
             try await observer.accepted(txHash: acceptedHash)
         }
         if fails { throw Failure() }
-    }
-}
-
-private actor ExhaustedReservationStore: ReservationStore {
-    struct WriteFailed: Error {}
-
-    private let base: InMemoryReservationStore
-    private var remainingWrites: Int
-
-    init(_ base: InMemoryReservationStore, writes: Int) {
-        self.base = base
-        remainingWrites = writes
-    }
-
-    func read() async -> ReservationLedger { await base.read() }
-
-    func update<Result>(_ body: (inout ReservationLedger) throws -> Result) async throws -> Result {
-        guard remainingWrites > 0 else { throw WriteFailed() }
-        remainingWrites -= 1
-        return try await base.update(body)
     }
 }
 
@@ -66,7 +48,7 @@ final class PreparedOperationTests: XCTestCase {
         XCTAssertEqual(submitted.accountSequence, SpendLifecycleScenario.sequence)
         XCTAssertEqual(submitted.broadcastAttemptCount, 1)
         XCTAssertEqual(submitted.broadcastExpiresAt, ReservationScenario.messageExpiry)
-        await assertClairveilError(.invalidSubmission, "the prepared operation was already submitted") {
+        await assertClairveilError(.invalidSubmission, "the prepared operation was already submitted or discarded") {
             try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false))
         }
     }
@@ -96,14 +78,17 @@ final class PreparedOperationTests: XCTestCase {
         XCTAssertEqual(unknown.broadcastAttemptCount, 1)
     }
 
-    func testAFailedSettlementPropagatesInsteadOfTheBroadcastError() async throws {
+    func testAFailedSettlementKeepsTheBroadcastErrorAndTheRecordedAttempt() async throws {
         let (ledger, refs) = try SpendLifecycleScenario.proofReadyLedger(for: try SpendLifecycleScenario.note())
-        let store = ExhaustedReservationStore(InMemoryReservationStore(ledger), writes: Self.writesBeforeSettlement)
-        let operation = try SpendLifecycleScenario.operation(refs, store: store)
+        let base = InMemoryReservationStore(ledger)
+        let operation = try SpendLifecycleScenario.operation(refs, store: ExhaustedReservationStore(base, writes: Self.writesBeforeSettlement))
         do {
             _ = try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: nil, fails: true))
-            XCTFail("expected the settlement failure")
-        } catch is ExhaustedReservationStore.WriteFailed {}
+            XCTFail("expected the broadcast error")
+        } catch is ScriptedSubmitter.Failure {}
+        let attempted = try await reservation(base)
+        XCTAssertEqual(attempted.status, .proofReady)
+        XCTAssertEqual(attempted.tx.txHash, ReservationScenario.txHash)
     }
 
     func testAnAcceptanceForAnotherHashIsRefusedAndLeftUnknown() async throws {
@@ -130,7 +115,8 @@ final class PreparedOperationTests: XCTestCase {
         let store = InMemoryReservationStore(ledger)
         let operation = ClairveilPreparedOperation(
             message: try SpendLifecycleScenario.operation(refs, store: store).message, leases: refs, store: store,
-            leasePolicy: SpendLifecycleScenario.policy, clock: { SpendLifecycleScenario.afterLease })
+            leaseTTL: ReservationScenario.leaseTTL, clock: { SpendLifecycleScenario.afterLease },
+            chainTime: { ReservationScenario.now })
         do {
             _ = try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false))
             XCTFail("expected the expired lease to stop the submission")
@@ -142,40 +128,156 @@ final class PreparedOperationTests: XCTestCase {
         XCTAssertTrue(untouched.tx.isEmpty)
     }
 
-    func testADepositReturnsItsAcceptedHashOnce() async throws {
-        let deposit = try SpendLifecycleScenario.deposit()
-        let submitter = ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false)
+    func testAnExpiredMessageIsNotEvenSigned() async throws {
+        let (ledger, refs) = try SpendLifecycleScenario.proofReadyLedger(for: try SpendLifecycleScenario.note())
+        let store = InMemoryReservationStore(ledger)
+        let signatures = SigningChain(time: ReservationScenario.messageExpiry)
+        let operation = try SpendLifecycleScenario.operation(refs, store: store, chainTime: ReservationScenario.messageExpiry)
+        await assertClairveilErrorCode(.submissionExpired) {
+            try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false,
+                                                              signing: { await signatures.sign(until: ReservationScenario.messageExpiry) }))
+        }
+        let count = await signatures.count
+        let replanned = try await reservation(store)
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(replanned.status, .replanRequired)
+    }
 
-        let txHash = try await deposit.submit(via: submitter)
+    func testAMessageThatExpiresWhileItIsSignedIsNotBroadcast() async throws {
+        let (ledger, refs) = try SpendLifecycleScenario.proofReadyLedger(for: try SpendLifecycleScenario.note())
+        let store = InMemoryReservationStore(ledger)
+        let chain = SigningChain(time: ReservationScenario.now)
+        let operation = ClairveilPreparedOperation(
+            message: try SpendLifecycleScenario.operation(refs, store: store).message, leases: refs, store: store,
+            leaseTTL: ReservationScenario.leaseTTL, clock: { ReservationScenario.now }, chainTime: { await chain.time })
+        await assertClairveilErrorCode(.submissionExpired) {
+            try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false,
+                                                              signing: { await chain.sign(until: ReservationScenario.messageExpiry) }))
+        }
+        let count = await chain.count
+        let replanned = try await reservation(store)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(replanned.status, .replanRequired)
+        XCTAssertTrue(replanned.tx.isEmpty)
+    }
 
-        XCTAssertEqual(txHash, ReservationScenario.txHash)
-        await assertClairveilError(.invalidSubmission, "the prepared operation was already submitted") {
-            try await deposit.submit(via: submitter)
+    func testAMessageTheChainNoLongerAcceptsIsNeverBroadcast() async throws {
+        let (ledger, refs) = try SpendLifecycleScenario.proofReadyLedger(for: try SpendLifecycleScenario.note())
+        let store = InMemoryReservationStore(ledger)
+        let operation = try SpendLifecycleScenario.operation(refs, store: store, chainTime: ReservationScenario.messageExpiry)
+        let deposit = try SpendLifecycleScenario.deposit(chainTime: SpendLifecycleScenario.depositExpiry)
+        let broadcasts = BroadcastLog()
+        let submitter = ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false,
+                                          afterAttempt: { await broadcasts.append(Self.broadcast) })
+
+        await assertClairveilErrorCode(.submissionExpired) { try await operation.submit(via: submitter) }
+        await assertClairveilErrorCode(.submissionExpired) { try await deposit.submit(via: submitter, recordingBroadcast: { await broadcasts.append($0) }) }
+
+        let recorded = await broadcasts.all
+        XCTAssertEqual(recorded, [])
+        let replanned = try await reservation(store)
+        XCTAssertEqual(replanned.status, .replanRequired)
+        XCTAssertTrue(replanned.tx.isEmpty)
+    }
+
+    func testADiscardedOperationFreesItsNotesAndCannotBeSubmitted() async throws {
+        let (store, operation) = try prepared()
+
+        try await operation.discard()
+
+        let freed = try await reservation(store)
+        let discarded = try await store.ledger.existingOperation(SpendLifecycleScenario.operationID)
+        XCTAssertEqual(freed.status, .replanRequired)
+        XCTAssertEqual(discarded.status, .replanRequired)
+        await assertClairveilError(.invalidSubmission, "the prepared operation was already submitted or discarded") {
+            try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false))
         }
     }
 
-    func testADepositIsNeverReportedAcceptedWithoutAMatchingBroadcast() async throws {
-        let cases: [(ScriptedSubmitter, String)] = [
-            (ScriptedSubmitter(broadcasts: false, acceptedHash: ReservationScenario.txHash, fails: false),
-             "a transaction was accepted before its broadcast attempt was recorded"),
-            (ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.otherTxHash, fails: false),
-             "accepted tx hash \(ReservationScenario.otherTxHash) differs from the signed tx hash \(ReservationScenario.txHash)"),
-            (ScriptedSubmitter(broadcasts: true, acceptedHash: nil, fails: false),
-             "the submitter returned without an accepted transaction"),
+    func testASubmittedOperationCannotBeDiscarded() async throws {
+        let (store, operation) = try prepared()
+        _ = try await operation.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false))
+
+        await assertClairveilErrorCode(.invalidSubmission) { try await operation.discard() }
+
+        let submitted = try await reservation(store)
+        XCTAssertEqual(submitted.status, .submitted)
+    }
+
+    private static let broadcast = DepositBroadcast(txHash: ReservationScenario.txHash, expiresAt: SpendLifecycleScenario.depositExpiry)
+
+    func testADepositRecordsItsBroadcastBeforeItIsSentAndReturnsItOnce() async throws {
+        let deposit = try SpendLifecycleScenario.deposit()
+        let broadcasts = BroadcastLog()
+        let submitter = ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false, afterAttempt: {
+            let recorded = await broadcasts.all
+            XCTAssertEqual(recorded, [Self.broadcast])
+        })
+
+        guard case .accepted(let accepted) = try await deposit.submit(via: submitter, recordingBroadcast: { await broadcasts.append($0) }) else {
+            return XCTFail("expected an accepted deposit")
+        }
+
+        XCTAssertEqual(accepted, Self.broadcast)
+        await assertClairveilErrorCode(.invalidSubmission) { try await deposit.submit(via: submitter, recordingBroadcast: { await broadcasts.append($0) }) }
+    }
+
+    func testADepositThatFailsAfterItsBroadcastReturnsTheHashToLookUp() async throws {
+        let cases = [
+            ScriptedSubmitter(broadcasts: true, acceptedHash: nil, fails: true),
+            ScriptedSubmitter(broadcasts: true, acceptedHash: nil, fails: false),
+            ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.otherTxHash, fails: false),
         ]
-        for (submitter, message) in cases {
-            let deposit = try SpendLifecycleScenario.deposit()
-            await assertClairveilError(.invalidSubmission, message) {
-                try await deposit.submit(via: submitter)
+        for submitter in cases {
+            guard case .unknown(let broadcast, _) = try await SpendLifecycleScenario.deposit().submit(via: submitter, recordingBroadcast: { _ in }) else {
+                return XCTFail("expected an unknown outcome")
             }
+            XCTAssertEqual(broadcast, Self.broadcast)
         }
     }
 
-    func testADepositSubmitterFailurePropagates() async throws {
-        let deposit = try SpendLifecycleScenario.deposit()
+    func testADepositThatFailsBeforeItsBroadcastThrows() async throws {
+        let unsent = try SpendLifecycleScenario.deposit()
         do {
-            _ = try await deposit.submit(via: ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: true))
+            _ = try await unsent.submit(via: ScriptedSubmitter(broadcasts: false, acceptedHash: nil, fails: true), recordingBroadcast: { _ in })
             XCTFail("expected the submitter's failure")
         } catch is ScriptedSubmitter.Failure {}
+        let unannounced = try SpendLifecycleScenario.deposit()
+        await assertClairveilError(.invalidSubmission, "a transaction was accepted before its broadcast attempt was recorded") {
+            try await unannounced.submit(via: ScriptedSubmitter(broadcasts: false, acceptedHash: ReservationScenario.txHash, fails: false),
+                                         recordingBroadcast: { _ in })
+        }
+    }
+
+    func testADepositWhoseBroadcastCannotBeRecordedIsNotSent() async throws {
+        let broadcasts = BroadcastLog()
+        let submitter = ScriptedSubmitter(broadcasts: true, acceptedHash: ReservationScenario.txHash, fails: false,
+                                          afterAttempt: { await broadcasts.append(Self.broadcast) })
+        do {
+            _ = try await SpendLifecycleScenario.deposit().submit(via: submitter, recordingBroadcast: { _ in throw ScriptedSubmitter.Failure() })
+            XCTFail("expected the recording failure")
+        } catch is ScriptedSubmitter.Failure {}
+        let sent = await broadcasts.all
+        XCTAssertEqual(sent, [])
+    }
+}
+
+private actor BroadcastLog {
+    private(set) var all: [DepositBroadcast] = []
+
+    func append(_ broadcast: DepositBroadcast) {
+        all.append(broadcast)
+    }
+}
+
+private actor SigningChain {
+    private(set) var time: Date
+    private(set) var count = 0
+
+    init(time: Date) { self.time = time }
+
+    func sign(until signed: Date) {
+        count += 1
+        time = signed
     }
 }

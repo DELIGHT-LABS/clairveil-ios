@@ -102,6 +102,12 @@ public struct ReservationLedger: Codable, Equatable, Sendable {
         return (reservation, try reservation.operationID.map { try settleOperation($0, to: .replanRequired, now: now) })
     }
 
+    mutating func replan(_ leases: [LeasedReservation], from: NoteReservationStatus, now: Date) throws {
+        for lease in leases {
+            try replan(lease.reservationID, from: from, leaseToken: lease.leaseToken, now: now, chainTime: nil)
+        }
+    }
+
     mutating func settleOperation(_ operationID: String, to target: NoteOperationStatus, now: Date) throws -> NoteOperationStatus {
         var operation = try existingOperation(operationID)
         if operation.status.isTerminal && operation.status != target {

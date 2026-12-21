@@ -162,7 +162,7 @@ public protocol AuditProofVerifier: Sendable {
 
 public protocol AuditFieldProofTransport {
     func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws
-    func exchange(_ request: Data) async throws -> Data
+    func exchange(_ request: Data, deadline: Date) async throws -> Data
 }
 
 private let authorizationHeader = "Authorization"
@@ -195,25 +195,28 @@ func isLoopbackHost(_ host: String) -> Bool {
 public struct RemoteAuditFieldProofTransport: AuditFieldProofTransport {
     let baseURL: String
     let transport: any ProverHTTPTransport
-    let timeout: TimeInterval
+    let clock: ClairveilClock
     private let bearerToken: String?
 
-    public init(baseURL: String, transport: any ProverHTTPTransport, timeout: TimeInterval, bearerToken: String? = nil) {
+    public init(baseURL: String, transport: any ProverHTTPTransport, bearerToken: String? = nil, clock: @escaping ClairveilClock = systemClock) {
         self.baseURL = baseURL
         self.transport = transport
-        self.timeout = timeout
         self.bearerToken = bearerToken
+        self.clock = clock
     }
 
     public func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {}
 
-    public func exchange(_ request: Data) async throws -> Data {
+    public func exchange(_ request: Data, deadline: Date) async throws -> Data {
         let url = try proverRequestURL()
+        let headers = try headers()
+        let remaining = deadline.timeIntervalSince(clock())
+        guard remaining > 0 else { throw ClairveilError.proverDeadlineExceeded }
         let response = try await transport.send(ProverHTTPRequest(
             method: httpPostMethod,
-            headers: try headers(),
+            headers: headers,
             body: request,
-            timeout: timeout,
+            timeout: remaining,
             maxResponseBytes: proverResponseByteLimit), to: url)
         guard response.status == httpStatusOK else { throw proverTransportError(status: response.status, body: response.body) }
         return response.body
@@ -275,13 +278,14 @@ public struct AuditFieldProver {
             publicInputs: preparation.publicInputs.map { Data(bigIntToBytesBE($0, AuditFieldParameters.fieldSize)) },
             witness: Data(witnessBytes))
         defer { request.clearWitness() }
-        return try await prove(request, consensusCircuitIdentity: consensusCircuitIdentity)
+        return try await prove(request, deadline: Date(timeIntervalSince1970: TimeInterval(preparation.expiresAtUnix)),
+                               consensusCircuitIdentity: consensusCircuitIdentity)
     }
 
-    func prove(_ request: AuditFieldProofRequest, consensusCircuitIdentity: () async throws -> [UInt8]) async throws -> [UInt8] {
+    func prove(_ request: AuditFieldProofRequest, deadline: Date, consensusCircuitIdentity: () async throws -> [UInt8]) async throws -> [UInt8] {
         var body = try request.wireBody()
         defer { body.withUnsafeMutableBytes(clearSecretBytes) }
-        let proof = try AuditFieldProofResponse(wireBody: try await transport.exchange(body)).proof(answering: request)
+        let proof = try AuditFieldProofResponse(wireBody: try await transport.exchange(body, deadline: deadline)).proof(answering: request)
         try await verifier.verify(
             circuitID: request.circuitId, consensusCircuitIdentity: Data(try await consensusCircuitIdentity()), artifactHash: request.artifactHash,
             publicInputs: request.publicInputs.reduce(Data(), +), proof: Data(proof))

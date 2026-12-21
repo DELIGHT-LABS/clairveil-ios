@@ -38,13 +38,16 @@ public struct PrivacySpendProver {
     let prover: AuditFieldProver
     let artifactHash: [UInt8]
 
-    public init(prover: AuditFieldProver, artifactHashHex: String) throws {
-        let artifactHash = try Hex.decode(artifactHashHex, label: "prover artifact hash")
+    public init(prover: AuditFieldProver, artifactHash: Data) throws {
         guard artifactHash.count == AuditFieldParameters.fieldSize else {
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "prover artifact hash must be \(AuditFieldParameters.fieldSize) bytes")
         }
         self.prover = prover
-        self.artifactHash = artifactHash
+        self.artifactHash = [UInt8](artifactHash)
+    }
+
+    public init(prover: AuditFieldProver, artifactHashHex: String) throws {
+        try self.init(prover: prover, artifactHash: Data(try Hex.decode(artifactHashHex, label: "prover artifact hash")))
     }
 }
 
@@ -64,9 +67,11 @@ struct PrivacySpendPreparer {
         let inputs = spend.plan.inputs
         switch spend.plan.step {
         case let .transfer(recipient, amount, disclosure):
-            return try await transfer(account: account, keys: keys, inputs: inputs, recipient: recipient, amount: amount, disclosure: disclosure)
+            return try await transfer(account: account, keys: keys, inputs: inputs, recipient: recipient, amount: amount, disclosure: disclosure,
+                                      expiresAtUnix: spend.expiresAtUnix)
         case .withdraw(let recipient):
-            return .withdraw(try await withdrawArtifact(account: account, keys: keys, recipient: recipient, inputs: inputs).message)
+            return .withdraw(try await withdrawArtifact(account: account, keys: keys, recipient: recipient, inputs: inputs,
+                                                        expiresAtUnix: spend.expiresAtUnix).message)
         case .relayWithdraw:
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "a relayed withdraw is prepared as a relay payload")
         case .batchTransfer(let payments):
@@ -76,7 +81,7 @@ struct PrivacySpendPreparer {
             let spent = try await spentNotes(inputs)
             return .batchTransfer(try await buildAuditBatchTransferMessage(
                 creator: try privacyAccountAddress(account, prefix: context.accountPrefix), inputs: spent, plan: plan,
-                asset: context.asset, keys: keys, proving: try await proving(.batch16x32)))
+                asset: context.asset, keys: keys, proving: try await proving(.batch16x32, expiresAtUnix: spend.expiresAtUnix)))
         }
     }
 
@@ -84,7 +89,8 @@ struct PrivacySpendPreparer {
         guard case .relayWithdraw(let recipient) = spend.plan.step else {
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "the reserved spend is not a relayed withdraw")
         }
-        let artifact = try await withdrawArtifact(account: account, keys: keys, recipient: recipient, inputs: spend.plan.inputs)
+        let artifact = try await withdrawArtifact(account: account, keys: keys, recipient: recipient, inputs: spend.plan.inputs,
+                                                  expiresAtUnix: spend.expiresAtUnix)
         return PreparedRelayWithdraw(payload: try encodeAuditRelayWithdrawPayload(artifact),
                                      expiresAt: Date(timeIntervalSince1970: TimeInterval(artifact.message.expiresAtUnix)))
     }
@@ -92,32 +98,35 @@ struct PrivacySpendPreparer {
     private func deposit(account: String, keys: ClairveilKeySet, amount: BigInt) async throws -> AuditDepositMessage {
         try await buildAuditDepositMessage(
             creator: try privacyAccountAddress(account, prefix: context.accountPrefix), keys: keys, amount: amount,
-            asset: context.asset, accountPrefix: context.accountPrefix, proving: try await proving(.deposit))
+            asset: context.asset, accountPrefix: context.accountPrefix,
+            proving: try await proving(.deposit, expiresAtUnix: unixSeconds(context.clock()) + Int64(context.spendExpirySeconds)))
     }
 
-    private func transfer(account: String, keys: ClairveilKeySet, inputs: [FoundNote], recipient: String, amount: BigInt, disclosure: AuditTransferDisclosure) async throws -> PrivacySpendMessage {
+    private func transfer(account: String, keys: ClairveilKeySet, inputs: [FoundNote], recipient: String, amount: BigInt, disclosure: AuditTransferDisclosure,
+                          expiresAtUnix: Int64) async throws -> PrivacySpendMessage {
         .transfer(try await buildAuditTransferMessage(
             creator: try privacyAccountAddress(account, prefix: context.accountPrefix), inputs: try await spentNotes(inputs), recipient: recipient,
-            amount: amount, asset: context.asset, keys: keys, disclosure: disclosure, proving: try await proving(.transfer2x2)))
+            amount: amount, asset: context.asset, keys: keys, disclosure: disclosure, proving: try await proving(.transfer2x2, expiresAtUnix: expiresAtUnix)))
     }
 
-    private func withdrawArtifact(account: String, keys: ClairveilKeySet, recipient: String, inputs: [FoundNote]) async throws -> AuditWithdrawArtifact {
+    private func withdrawArtifact(account: String, keys: ClairveilKeySet, recipient: String, inputs: [FoundNote],
+                                  expiresAtUnix: Int64) async throws -> AuditWithdrawArtifact {
         guard inputs.count == AuditKind.withdraw.inputCapacity else {
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "a withdraw spends exactly \(AuditKind.withdraw.inputCapacity) note")
         }
         return try await buildAuditWithdrawArtifact(
             creator: try privacyAccountAddress(account, prefix: context.accountPrefix), input: try await spentNotes(inputs)[0], asset: context.asset,
             recipient: try privacyAccountAddress(recipient, prefix: context.accountPrefix), keys: keys,
-            accountPrefix: context.accountPrefix, proving: try await proving(.withdraw))
+            accountPrefix: context.accountPrefix, proving: try await proving(.withdraw, expiresAtUnix: expiresAtUnix))
     }
 
-    private func proving(_ kind: AuditKind) async throws -> AuditProving {
+    private func proving(_ kind: AuditKind, expiresAtUnix: Int64) async throws -> AuditProving {
         async let snapshot = currentSnapshot()
         try await prover.prover.prepare(kind, queries: context.queries)
         return AuditProving(
             snapshot: try await snapshot,
             prover: prover.prover,
-            expiresAtUnix: unixSeconds(context.clock()) + Int64(context.spendExpirySeconds),
+            expiresAtUnix: expiresAtUnix,
             currentSnapshot: currentSnapshot,
             nowUnix: { [clock = context.clock] in unixSeconds(clock()) })
     }

@@ -13,6 +13,8 @@ public struct ClairveilError: Error, LocalizedError, Equatable, Sendable {
 }
 
 extension ClairveilError {
+    public static let proverDeadlineExceeded = ClairveilError(code: .transportTimedOut, message: "prover request exceeded its deadline")
+
     static func invalidHex(_ label: String) -> ClairveilError {
         ClairveilError(code: .invalidHex, message: "\(label) is not valid hex")
     }

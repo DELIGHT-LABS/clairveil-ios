@@ -56,7 +56,7 @@ final class AuditFieldProverContractTests: XCTestCase {
 
     private func prove(responding body: Data, verifier: RecordingVerifier) async throws -> [UInt8] {
         try await AuditFieldProver(transport: CannedProofTransport(response: body), verifier: verifier)
-            .prove(contract().shapeOnlyRequest.request) { [UInt8](Self.consensusCircuitIdentity) }
+            .prove(contract().shapeOnlyRequest.request, deadline: proverTestDeadline) { [UInt8](Self.consensusCircuitIdentity) }
     }
 
     private func canonicalProof() throws -> Data {
@@ -79,8 +79,8 @@ final class AuditFieldProverContractTests: XCTestCase {
         let transport = RemoteAuditFieldProofTransport(baseURL: "https://prover.invalid", transport: StubProverTransport { url, request in
             await recorded.store(url: url, method: request.method)
             return ProverHTTPResponse(status: 200, body: Data())
-        }, timeout: proverTestTimeout)
-        _ = try await transport.exchange(Data())
+        }, clock: { proverTestNow })
+        _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
         let sent = await recorded.value
         XCTAssertEqual(sent?.url.path, contract.transport.path)
         XCTAssertEqual(sent?.method, contract.transport.method)
@@ -160,11 +160,11 @@ final class AuditFieldProverContractTests: XCTestCase {
         let transport = RemoteAuditFieldProofTransport(baseURL: baseURL, transport: StubProverTransport { url, request in
             await attempts.store(url: url, timeout: request.timeout)
             throw ClairveilError(code: .transportTimedOut, message: "prover request exceeded its deadline")
-        }, timeout: proverTestTimeout)
+        }, clock: { proverTestNow })
         let verifier = RecordingVerifier(rejection: nil)
         do {
             _ = try await AuditFieldProver(transport: transport, verifier: verifier)
-                .prove(contract().shapeOnlyRequest.request) { [UInt8](Self.consensusCircuitIdentity) }
+                .prove(contract().shapeOnlyRequest.request, deadline: proverTestDeadline) { [UInt8](Self.consensusCircuitIdentity) }
             XCTFail("a timed-out proof must surface the timeout")
         } catch let error as ClairveilError {
             XCTAssertEqual(error.code, .transportTimedOut)
@@ -201,8 +201,8 @@ final class AuditFieldProverContractTests: XCTestCase {
             let transport = RemoteAuditFieldProofTransport(baseURL: baseURL, transport: StubProverTransport { url, request in
                 await recorded.store(url: url, method: request.method)
                 return ProverHTTPResponse(status: 200, body: Data())
-            }, timeout: proverTestTimeout)
-            _ = try await transport.exchange(Data())
+            }, clock: { proverTestNow })
+            _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
             let sent = await recorded.value
             XCTAssertEqual(sent?.url.path, "/prefix" + contract.transport.path, baseURL)
         }
@@ -212,9 +212,22 @@ final class AuditFieldProverContractTests: XCTestCase {
         let transport = RemoteAuditFieldProofTransport(baseURL: "prover.invalid", transport: StubProverTransport { _, _ in
             XCTFail("a base URL without a host must not be contacted")
             return ProverHTTPResponse(status: 200, body: Data())
-        }, timeout: proverTestTimeout)
+        }, clock: { proverTestNow })
         await assertClairveilError(ClairveilErrorCode.invalidArgument, "invalid prover base URL") {
-            try await transport.exchange(Data())
+            try await transport.exchange(Data(), deadline: proverTestDeadline)
+        }
+    }
+
+    func testASpendProverTakesTheArtifactHashAsBytesOrHex() throws {
+        let prover = AuditFieldProver(transport: UnreachableProofTransport(), verifier: RejectingProofVerifier())
+
+        let fromBytes = try PrivacySpendProver(prover: prover, artifactHash: Data(StubChain.artifactHash))
+        let fromHex = try PrivacySpendProver(prover: prover, artifactHashHex: Hex.encode(StubChain.artifactHash))
+
+        XCTAssertEqual(fromBytes.artifactHash, StubChain.artifactHash)
+        XCTAssertEqual(fromHex.artifactHash, StubChain.artifactHash)
+        XCTAssertThrowsError(try PrivacySpendProver(prover: prover, artifactHash: Data(StubChain.artifactHash.dropLast()))) {
+            XCTAssertEqual(($0 as? ClairveilError)?.code, .invalidArgument)
         }
     }
 
@@ -275,7 +288,7 @@ private struct CannedProofTransport: AuditFieldProofTransport {
 
     func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {}
 
-    func exchange(_ request: Data) async throws -> Data {
+    func exchange(_ request: Data, deadline: Date) async throws -> Data {
         response
     }
 }

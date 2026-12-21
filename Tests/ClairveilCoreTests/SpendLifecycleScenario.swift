@@ -50,6 +50,26 @@ final class FixedTransactionLookup: PrivacyTransactionLookup {
     }
 }
 
+actor ExhaustedReservationStore: ReservationStore {
+    struct WriteFailed: Error {}
+
+    private let base: InMemoryReservationStore
+    private var remainingWrites: Int
+
+    init(_ base: InMemoryReservationStore, writes: Int) {
+        self.base = base
+        remainingWrites = writes
+    }
+
+    func read() async -> ReservationLedger { await base.read() }
+
+    func update<Result>(_ body: (inout ReservationLedger) throws -> Result) async throws -> Result {
+        guard remainingWrites > 0 else { throw WriteFailed() }
+        remainingWrites -= 1
+        return try await base.update(body)
+    }
+}
+
 struct FailingTransactionLookup: PrivacyTransactionLookup {
     let failure: Error
 
@@ -70,7 +90,7 @@ struct InclusionAfterLookup: PrivacyTransactionLookup {
 enum SpendLifecycleScenario {
     static let operationID = ReservationScenario.operationID
     static let reservationID = "r-1"
-    static let policy = ReservationLeasePolicy(owner: ReservationScenario.worker, ttl: ReservationScenario.leaseTTL)
+    static let policy = ReservationLeasePolicy(owner: ReservationScenario.worker)
     static let afterLease = ReservationScenario.now.addingTimeInterval(ReservationScenario.leaseTTL * 2)
     static let signedTx = Array("signed-tx".utf8)
     static let sequence: UInt64 = 9
@@ -151,21 +171,21 @@ enum SpendLifecycleScenario {
         return ledger
     }
 
-    static func operation(_ refs: [LeasedReservation], store: some ReservationStore) throws -> ClairveilPreparedOperation {
+    static func operation(_ refs: [LeasedReservation], store: some ReservationStore, chainTime: Date = ReservationScenario.now) throws -> ClairveilPreparedOperation {
         let output = AuditOutputEffect(commitment: [], ciphertext: [], viewTag: [])
         let audit = AuditAuthorization(keyID: [], epoch: 1, envelope: [])
         let message = PrivacySpendMessage.transfer(AuditTransferMessage(
             creator: try account(), root: [], nullifiers: [], outputs: [output], proof: [], expiresAtUnix: Int64(ReservationScenario.messageExpiry.timeIntervalSince1970), audit: audit))
-        return ClairveilPreparedOperation(message: message, leases: refs, store: store, leasePolicy: policy, clock: { ReservationScenario.now })
+        return ClairveilPreparedOperation(message: message, leases: refs, store: store, leaseTTL: ReservationScenario.leaseTTL, clock: { ReservationScenario.now }, chainTime: { chainTime })
     }
 
     static let depositAmount = "7"
     static let depositExpiry = ReservationScenario.messageExpiry
 
-    static func deposit() throws -> ClairveilPreparedDeposit {
+    static func deposit(chainTime: Date = ReservationScenario.now) throws -> ClairveilPreparedDeposit {
         ClairveilPreparedDeposit(message: AuditDepositMessage(
             creator: try account(), amount: depositAmount, output: AuditOutputEffect(commitment: [], ciphertext: [], viewTag: []), proof: [],
-            expiresAtUnix: Int64(depositExpiry.timeIntervalSince1970), audit: AuditAuthorization(keyID: [], epoch: 1, envelope: [])))
+            expiresAtUnix: Int64(depositExpiry.timeIntervalSince1970), audit: AuditAuthorization(keyID: [], epoch: 1, envelope: [])), chainTime: { chainTime })
     }
 }
 

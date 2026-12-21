@@ -61,7 +61,7 @@ private struct CountingProofTransport: AuditFieldProofTransport {
         await traffic.prepared()
     }
 
-    func exchange(_ request: Data) async throws -> Data {
+    func exchange(_ request: Data, deadline: Date) async throws -> Data {
         await traffic.sent()
         throw URLError(.unsupportedURL)
     }
@@ -125,7 +125,7 @@ final class CircuitIdentityTests: XCTestCase {
         let transport = RemoteAuditFieldProofTransport(baseURL: Self.proverURL, transport: StubProverTransport { _, _ in
             await traffic.sent()
             return ProverHTTPResponse(status: 200, body: Data())
-        }, timeout: proverTestTimeout)
+        }, clock: { proverTestNow })
         let preparer = PrivacySpendPreparer(
             context: try PrivacyChainContext(
                 queries: try rest(circuitIdentity: try CircuitIdentityFixture.foreignProtobuf()), trust: StubChain.trust(), asset: try StubChain.asset(), accountPrefix: StubChain.accountPrefix, spendExpirySeconds: StubChain.spendExpirySeconds),

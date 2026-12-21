@@ -86,6 +86,10 @@ func openArtifactRegistry(artifactDir string) (*privacyzk.ArtifactRegistry, [art
 	return registry, sha256.Sum256(manifest), nil
 }
 
+func (p *Prover) ArtifactHash() []byte {
+	return bytes.Clone(p.artifactHash[:])
+}
+
 func (p *Prover) Prepare(circuitID string, consensusCircuitIdentity []byte) error {
 	var consensus privacytypes.CircuitSetIdentity
 	if err := proto.Unmarshal(consensusCircuitIdentity, &consensus); err != nil {

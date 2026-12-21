@@ -20,9 +20,9 @@ enum ReservationScenario {
     static let operation = OperationRequest(operationID: operationID, reservationID: nil, expected: expected)
 
     static func input(_ reservationID: String, lookupKey: String, owner: String = ownerKeyID,
-                      operationID: String? = nil, operation: OperationRequest? = nil) -> ReserveInput {
+                      operationID: String? = nil, operation: OperationRequest? = nil, audit: ReservationAuditBinding? = nil) -> ReserveInput {
         ReserveInput(reservation: ReservationRequest(reservationID: reservationID, noteID: "note-\(reservationID)", ownerKeyID: owner,
-                                                     nullifierLookupKey: lookupKey, nullifierLookupKeyID: "index-v1", operationID: operationID, audit: nil),
+                                                     nullifierLookupKey: lookupKey, nullifierLookupKeyID: "index-v1", operationID: operationID, audit: audit),
                      operation: operation)
     }
 

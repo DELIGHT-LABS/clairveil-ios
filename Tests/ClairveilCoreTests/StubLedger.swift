@@ -128,7 +128,7 @@ struct UnreachableProofTransport: AuditFieldProofTransport {
         throw URLError(.unsupportedURL)
     }
 
-    func exchange(_ request: Data) async throws -> Data {
+    func exchange(_ request: Data, deadline: Date) async throws -> Data {
         throw URLError(.unsupportedURL)
     }
 }
@@ -174,11 +174,13 @@ enum StubChain {
         _ notes: [FoundNote], in store: some ReservationStore, reservationPrefix: String = "r",
         plan: ([FoundNote]) throws -> PrivacySpendPlan
     ) async throws -> ReservedSpend {
-        try await store.reserveSpend(
+        let audit = try ReservationAuditBinding(snapshot: try AuditBindingScenario.snapshot(epoch: 1), expiresAt: ReservationScenario.messageExpiry)
+        return try await store.reserveSpend(
             notes, ownerKeyID: ReservationScenario.ownerKeyID, indexKey: SecretBytes(indexKey), now: ReservationScenario.now, plan: plan,
             reserveInputs: { planned in
                 try planned.inputs.enumerated().map { index, note in
-                    ReservationScenario.input("\(reservationPrefix)-\(index)", lookupKey: try nullifierLookupKey(indexKey: indexKey, nullifierHex: note.nullifier))
+                    ReservationScenario.input("\(reservationPrefix)-\(index)", lookupKey: try nullifierLookupKey(indexKey: indexKey, nullifierHex: note.nullifier),
+                                              audit: audit)
                 }
             })
     }

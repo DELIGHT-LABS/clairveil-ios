@@ -338,6 +338,7 @@ final class SpendLifecycleTests: XCTestCase {
     }
 
     private static let abandonedReservationID = "r-2"
+    private static let writesBeforeReplan = 2
 
     private func ledgerWithAnAbandonedProof(besides note: FoundNote) throws -> ReservationLedger {
         var ledger = try scenario.attemptedLedger(for: note)
@@ -417,6 +418,25 @@ final class SpendLifecycleTests: XCTestCase {
             XCTAssertEqual(ledger.reservations.values.map(\.status), [expected])
             XCTAssertEqual(ledger.operations.values.map(\.status), [operation])
         }
+    }
+
+    func testAFailedReplanKeepsTheProofError() async throws {
+        let note = try scenario.note()
+        let base = InMemoryReservationStore(ReservationLedger())
+        let chain = FakePrivacyChain()
+        chain.unanswered = FakePrivacyChain.Unanswered()
+        let lifecycle = try scenario.lifecycle(chain, store: ExhaustedReservationStore(base, writes: Self.writesBeforeReplan), at: ReservationScenario.now)
+        let reserved = try await lifecycle.reserve([note], operationID: scenario.operationID, prover: try StubChain.prover()) {
+            PrivacySpendPlan(step: .withdraw(recipient: try scenario.account()), inputs: $0)
+        }
+
+        do {
+            _ = try await lifecycle.prove(reserved, prover: try StubChain.prover())
+            XCTFail("expected the proof to fail")
+        } catch is FakePrivacyChain.Unanswered {}
+
+        let proving = await base.ledger.reservations.values.map(\.status)
+        XCTAssertEqual(proving, [.proving])
     }
 
     func testAZeroDummyRequirementReservesNothing() async throws {

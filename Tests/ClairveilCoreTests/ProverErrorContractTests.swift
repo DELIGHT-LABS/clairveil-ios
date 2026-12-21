@@ -27,9 +27,9 @@ final class ProverErrorContractTests: XCTestCase {
             transport: StubProverTransport { _, request in
                 await recorder.record(request.headers)
                 return ProverHTTPResponse(status: 200, body: Data())
-            }, timeout: proverTestTimeout,
-            bearerToken: bearerToken)
-        _ = try await transport.exchange(Data())
+            },
+            bearerToken: bearerToken, clock: { proverTestNow })
+        _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
         let headers = await recorder.headers
         return try XCTUnwrap(headers)
     }
@@ -44,9 +44,9 @@ final class ProverErrorContractTests: XCTestCase {
         for entry in cases {
             let transport = RemoteAuditFieldProofTransport(
                 baseURL: "https://prover.example",
-                transport: StubProverTransport { _, _ in jsonProverResponse(self.errorBody(entry.code), status: entry.status) }, timeout: proverTestTimeout)
+                transport: StubProverTransport { _, _ in jsonProverResponse(self.errorBody(entry.code), status: entry.status) }, clock: { proverTestNow })
             do {
-                _ = try await transport.exchange(Data())
+                _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
                 XCTFail("expected \(entry.code) at \(entry.status) to throw")
             } catch let error as ClairveilError {
                 XCTAssertEqual(error.code, entry.expected, "\(entry.code) at \(entry.status)")
@@ -99,7 +99,7 @@ final class ProverErrorContractTests: XCTestCase {
         XCTAssertNil(blank[authorizationHeader])
     }
 
-    func testRequestsCarryOnlyGoHeadersAndTheCallerTimeout() async throws {
+    func testRequestsCarryOnlyGoHeadersAndTheTimeLeftBeforeTheDeadline() async throws {
         let unauthenticated = try await recordedHeaders(bearerToken: nil)
         let authenticated = try await recordedHeaders(bearerToken: bearerToken)
         XCTAssertEqual(unauthenticated, [contentTypeHeader: jsonMediaType])
@@ -110,19 +110,29 @@ final class ProverErrorContractTests: XCTestCase {
             transport: StubProverTransport { _, request in
                 await recorder.record(request.timeout)
                 return ProverHTTPResponse(status: okStatus, body: Data())
-            }, timeout: proverTestTimeout)
-        _ = try await transport.exchange(Data())
+            }, clock: { proverTestNow })
+        _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
         let timeouts = await recorder.timeouts
         XCTAssertEqual(timeouts, [proverTestTimeout])
+    }
+
+    func testARequestPastItsDeadlineIsNeverSent() async {
+        let transport = RemoteAuditFieldProofTransport(
+            baseURL: "https://prover.example",
+            transport: StubProverTransport { _, _ in XCTFail("request must not be sent"); return ProverHTTPResponse(status: okStatus, body: Data()) },
+            clock: { proverTestDeadline })
+        await assertClairveilError(.transportTimedOut, ClairveilError.proverDeadlineExceeded.message) {
+            try await transport.exchange(Data(), deadline: proverTestDeadline)
+        }
     }
 
     func testOnlyHTTP200IsAProverSuccessLikeGo() async {
         for status in nonOKSuccessStatuses {
             let transport = RemoteAuditFieldProofTransport(
                 baseURL: "https://prover.example",
-                transport: StubProverTransport { _, _ in ProverHTTPResponse(status: status, body: Data()) }, timeout: proverTestTimeout)
+                transport: StubProverTransport { _, _ in ProverHTTPResponse(status: status, body: Data()) }, clock: { proverTestNow })
             await assertClairveilError(ClairveilErrorCode.httpStatus, "prover transport request failed with status \(status)") {
-                try await transport.exchange(Data())
+                try await transport.exchange(Data(), deadline: proverTestDeadline)
             }
         }
     }
@@ -130,10 +140,10 @@ final class ProverErrorContractTests: XCTestCase {
     func testBearerTokenWithALineBreakIsRefusedWithoutEchoingIt() async {
         let transport = RemoteAuditFieldProofTransport(
             baseURL: "https://prover.example",
-            transport: StubProverTransport { _, _ in XCTFail("request must not be sent"); return ProverHTTPResponse(status: 200, body: Data()) }, timeout: proverTestTimeout,
-            bearerToken: "abc\r\ndef")
+            transport: StubProverTransport { _, _ in XCTFail("request must not be sent"); return ProverHTTPResponse(status: 200, body: Data()) },
+            bearerToken: "abc\r\ndef", clock: { proverTestNow })
         do {
-            _ = try await transport.exchange(Data())
+            _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
             XCTFail("expected the token to be refused")
         } catch let error as ClairveilError {
             XCTAssertEqual(error.code, ClairveilErrorCode.invalidArgument)
@@ -145,17 +155,17 @@ final class ProverErrorContractTests: XCTestCase {
 
     func testPlainHTTPIsAcceptedOnlyForLoopbackProvers() async throws {
         for baseURL in ["http://localhost:8080", "http://LOCALHOST", "http://127.0.0.1:9000", "http://127.8.9.10", "http://[::1]:8080", "http://[::ffff:127.0.0.1]"] {
-            let transport = RemoteAuditFieldProofTransport(baseURL: baseURL, transport: StubProverTransport { _, _ in ProverHTTPResponse(status: 200, body: Data()) }, timeout: proverTestTimeout)
-            _ = try await transport.exchange(Data())
+            let transport = RemoteAuditFieldProofTransport(baseURL: baseURL, transport: StubProverTransport { _, _ in ProverHTTPResponse(status: 200, body: Data()) }, clock: { proverTestNow })
+            _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
         }
         for baseURL in ["http://prover.example", "http://10.0.0.1", "http://[::2]", "http://localhost.example"] {
             let transport = RemoteAuditFieldProofTransport(baseURL: baseURL, transport: StubProverTransport { _, _ in
                 XCTFail("a plain HTTP prover outside loopback must not be contacted")
                 return ProverHTTPResponse(status: 200, body: Data())
-            }, timeout: proverTestTimeout)
+            }, clock: { proverTestNow })
             let host = try XCTUnwrap(URL(string: baseURL)?.host)
             await assertClairveilError(ClairveilErrorCode.invalidArgument, "prover requires HTTPS for non-loopback endpoint \(host)") {
-                try await transport.exchange(Data())
+                try await transport.exchange(Data(), deadline: proverTestDeadline)
             }
         }
     }
@@ -164,9 +174,9 @@ final class ProverErrorContractTests: XCTestCase {
         let transport = RemoteAuditFieldProofTransport(baseURL: "ftp://prover.example", transport: StubProverTransport { _, _ in
             XCTFail("a non-HTTP prover must not be contacted")
             return ProverHTTPResponse(status: 200, body: Data())
-        }, timeout: proverTestTimeout)
+        }, clock: { proverTestNow })
         await assertClairveilError(ClairveilErrorCode.invalidArgument, "prover base URL must use HTTP or HTTPS") {
-            try await transport.exchange(Data())
+            try await transport.exchange(Data(), deadline: proverTestDeadline)
         }
     }
 
@@ -174,9 +184,9 @@ final class ProverErrorContractTests: XCTestCase {
         let secretURL = "https://user:\(bearerToken)@prover example"
         let transport = RemoteAuditFieldProofTransport(
             baseURL: secretURL,
-            transport: StubProverTransport { _, _ in ProverHTTPResponse(status: 200, body: Data()) }, timeout: proverTestTimeout)
+            transport: StubProverTransport { _, _ in ProverHTTPResponse(status: 200, body: Data()) }, clock: { proverTestNow })
         do {
-            _ = try await transport.exchange(Data())
+            _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
             XCTFail("expected the URL to be refused")
         } catch let error as ClairveilError {
             XCTAssertFalse(error.message.contains(bearerToken))

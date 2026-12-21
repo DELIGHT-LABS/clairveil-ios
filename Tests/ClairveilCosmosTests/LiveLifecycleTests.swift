@@ -96,7 +96,6 @@ private struct LiveChain {
     static let commitPolls = 60
     static let commitPollNanoseconds: UInt64 = 1_000_000_000
     static let chainTimePolls = spendExpirySeconds * 2
-    static let proverTimeout: TimeInterval = 300
 
     let environment: LiveEnvironment
     let transport: URLSessionHTTPTransport
@@ -118,7 +117,7 @@ private struct LiveChain {
         accountPrefix = try Bech32.decode(environment.aliceAddress).hrp
         verifier = try OnDeviceAuditProofVerifier(artifactDirectory: environment.artifactDirectory)
         let prover = AuditFieldProver(
-            transport: RemoteAuditFieldProofTransport(baseURL: environment.proverURL, transport: transport, timeout: Self.proverTimeout), verifier: verifier)
+            transport: RemoteAuditFieldProofTransport(baseURL: environment.proverURL, transport: transport), verifier: verifier)
         context = try PrivacyChainContext(queries: rest, trust: trust, asset: try await rest.assetByDenom(environment.denom),
                                           accountPrefix: accountPrefix,
                                           spendExpirySeconds: Self.spendExpirySeconds, clock: clock)
@@ -174,7 +173,10 @@ private struct LiveWallet {
     }
 
     func deposit(_ deposit: ClairveilPreparedDeposit, chain: LiveChain) async throws {
-        try await committed(try await deposit.submit(via: chain.submitter), lookup: chain.lookup)
+        guard case .accepted(let broadcast) = try await deposit.submit(via: chain.submitter, recordingBroadcast: { _ in }) else {
+            return XCTFail("the node did not accept the deposit")
+        }
+        try await committed(broadcast.txHash, lookup: chain.lookup)
     }
 
     func sync(_ chain: LiveChain) async throws -> [FoundNote] {

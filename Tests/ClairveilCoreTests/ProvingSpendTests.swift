@@ -35,6 +35,30 @@ final class ProvingSpendTests: XCTestCase {
         }
     }
 
+    func testProvingCarriesTheExpiryOfTheReservationAuditBinding() async throws {
+        let store = InMemoryReservationStore(ReservationLedger())
+        let spend = try await reservedWithdraw(store, notes: [try StubChain.found(amount: Self.amount, randomness: Self.randomness)])
+
+        let proving = try await store.beginProving(spend, owner: worker, ttl: ttl, now: now)
+
+        XCTAssertEqual(proving.expiresAtUnix, unixSeconds(ReservationScenario.messageExpiry))
+    }
+
+    func testASpendWithoutAnAuditBindingCannotBeginProving() async throws {
+        let store = InMemoryReservationStore(ReservationLedger())
+        let notes = [try StubChain.found(amount: Self.amount, randomness: Self.randomness)]
+        let spend = try await store.reserveSpend(
+            notes, ownerKeyID: ReservationScenario.ownerKeyID, indexKey: SecretBytes(StubChain.indexKey), now: now,
+            plan: { PrivacySpendPlan(step: .withdraw(recipient: self.account), inputs: $0) },
+            reserveInputs: { planned in planned.inputs.map { ReservationScenario.input("r-\($0.reservationNoteID)", lookupKey: $0.nullifier) } })
+
+        await assertClairveilErrorCode(.invalidReservation) {
+            try await store.beginProving(spend, owner: worker, ttl: ttl, now: now)
+        }
+        let untouched = await store.ledger.reservations.values.map(\.status)
+        XCTAssertEqual(untouched, [.reserved])
+    }
+
     func testTheSameReservedSpendCannotBeginProvingTwice() async throws {
         let store = InMemoryReservationStore(ReservationLedger())
         let spend = try await reservedWithdraw(store, notes: [try StubChain.found(amount: Self.amount, randomness: Self.randomness)])

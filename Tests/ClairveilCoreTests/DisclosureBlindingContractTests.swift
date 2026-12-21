@@ -33,7 +33,7 @@ private final class CountingProofTransport: AuditFieldProofTransport {
 
     func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {}
 
-    func exchange(_ request: Data) async throws -> Data {
+    func exchange(_ request: Data, deadline: Date) async throws -> Data {
         exchanges += 1
         throw URLError(.unsupportedURL)
     }

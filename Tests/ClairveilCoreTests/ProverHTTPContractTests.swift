@@ -71,8 +71,8 @@ final class ProverHTTPContractTests: XCTestCase {
             transport: StubProverTransport { _, request in
                 await recorder.record(request.headers)
                 return ProverHTTPResponse(status: Self.successStatus, body: Data())
-            }, timeout: proverTestTimeout)
-        _ = try await transport.exchange(Data())
+            }, clock: { proverTestNow })
+        _ = try await transport.exchange(Data(), deadline: proverTestDeadline)
         let recorded = await recorder.headers
         let headers = try XCTUnwrap(recorded)
         XCTAssertEqual(headers[Self.contentTypeHeader], contract.contentType)

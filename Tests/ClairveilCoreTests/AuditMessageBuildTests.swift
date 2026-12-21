@@ -35,6 +35,7 @@ private struct ProofRequestRecord {
 private final class EchoProofTransport: AuditFieldProofTransport {
     private let proof: Data
     private(set) var requests: [ProofRequestRecord] = []
+    private(set) var deadlines: [Date] = []
 
     init(proof: Data) {
         self.proof = proof
@@ -42,7 +43,8 @@ private final class EchoProofTransport: AuditFieldProofTransport {
 
     func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {}
 
-    func exchange(_ request: Data) async throws -> Data {
+    func exchange(_ request: Data, deadline: Date) async throws -> Data {
+        deadlines.append(deadline)
         var body = try XCTUnwrap(JSONSerialization.jsonObject(with: request) as? [String: Any])
         let publicInputs = try XCTUnwrap(body["public_inputs"] as? [String]).map { bytesToBigIntBE([UInt8](try XCTUnwrap(Data(base64Encoded: $0)))) }
         let witness = [UInt8](try XCTUnwrap(Data(base64Encoded: XCTUnwrap(body["witness"] as? String)))).dropFirst(witnessHeaderSize)
@@ -169,6 +171,17 @@ final class AuditMessageBuildTests: XCTestCase {
         XCTAssertEqual(calls, [VerifiedCall(
             circuitID: AuditKind.deposit.circuitID, consensusCircuitIdentity: Data(snapshot.circuitIdentity),
             publicInputs: request.publicInputs.map { Data(bigIntToBytesBE($0, AuditFieldParameters.fieldSize)) }.reduce(Data(), +))])
+    }
+
+    func testTheProofDeadlineIsTheMessageExpiry() async throws {
+        let transport = EchoProofTransport(proof: try canonicalProof())
+        let proving = proving(transport, verifier: AcceptingVerifier())
+
+        let message = try await buildAuditDepositMessage(
+            creator: try creator(), keys: keys, amount: inputAmount, asset: try StubChain.asset(), accountPrefix: StubChain.accountPrefix, proving: proving)
+
+        XCTAssertEqual(message.expiresAtUnix, proving.expiresAtUnix)
+        XCTAssertEqual(transport.deadlines, [Date(timeIntervalSince1970: TimeInterval(proving.expiresAtUnix))])
     }
 
     func testTransferSpendsTwoNotesIntoTheRecipientNoteThenTheChangeNote() async throws {

@@ -44,6 +44,7 @@ public struct ClairveilErrorCode: RawRepresentable, Hashable, Sendable, CustomSt
     public static let storeWriteFailed = ClairveilErrorCode(rawValue: "STORE_WRITE_FAILED")
     public static let projectionRevisionConflict = ClairveilErrorCode(rawValue: "PROJECTION_REVISION_CONFLICT")
     public static let invalidSubmission = ClairveilErrorCode(rawValue: "INVALID_SUBMISSION")
+    public static let submissionExpired = ClairveilErrorCode(rawValue: "SUBMISSION_EXPIRED")
     public static let transactionRejected = ClairveilErrorCode(rawValue: "TRANSACTION_REJECTED")
     public static let invalidHex = ClairveilErrorCode(rawValue: "INVALID_HEX")
     public static let invalidBase64 = ClairveilErrorCode(rawValue: "INVALID_BASE64")

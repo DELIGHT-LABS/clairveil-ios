@@ -144,7 +144,7 @@ func withDeadline<Value: Sendable>(_ seconds: TimeInterval, _ operation: @escapi
         group.addTask(operation: operation)
         group.addTask {
             try await Task.sleep(nanoseconds: nanoseconds)
-            throw ClairveilError(code: .transportTimedOut, message: "prover request exceeded its deadline")
+            throw ClairveilError.proverDeadlineExceeded
         }
         defer { group.cancelAll() }
         guard let first = try await group.next() else { throw CancellationError() }

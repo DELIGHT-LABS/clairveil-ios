@@ -13,6 +13,7 @@ public struct ReservedSpend {
 struct ProvingSpend {
     let plan: PrivacySpendPlan
     let leases: [LeasedReservation]
+    let expiresAtUnix: Int64
 }
 
 extension ReservationStore {
@@ -29,6 +30,10 @@ extension ReservationStore {
     }
 
     func beginProving(_ spend: ReservedSpend, owner: String, ttl: TimeInterval, now: Date) async throws -> ProvingSpend {
+        let expiries = Set(spend.reservations.map { $0.audit?.expiresAtUnix })
+        guard expiries.count == 1, let expiresAtUnix = expiries.first ?? nil else {
+            throw reservationFailure(ClairveilErrorCode.invalidReservation, "a reserved spend requires one audit binding expiry")
+        }
         let leases = try await update { ledger in
             var next = ledger
             let leases = try spend.reservations.map { reservation in
@@ -39,6 +44,6 @@ extension ReservationStore {
             ledger = next
             return leases
         }
-        return ProvingSpend(plan: spend.plan, leases: leases)
+        return ProvingSpend(plan: spend.plan, leases: leases, expiresAtUnix: expiresAtUnix)
     }
 }
