@@ -41,6 +41,7 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
     private let beforeScan: @Sendable () async throws -> Void
     private let lock = NSLock()
     private var cursors: [String] = []
+    private var spent = false
 
     init(pagesByCursor: [String: Data], assets: [String: Data] = [:], latestBlockTime: String = blockTime,
          beforeScan: @escaping @Sendable () async throws -> Void = {}) {
@@ -60,6 +61,18 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return cursors
+    }
+
+    func spendEveryNote() {
+        lock.lock()
+        defer { lock.unlock() }
+        spent = true
+    }
+
+    private var isSpent: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return spent
     }
 
     func get(_ url: URL) async throws -> Data {
@@ -85,7 +98,7 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
             return page
         case "nullifiers":
             let query = try JSONDecoder().decode(NullifierQuery.self, from: body)
-            return try JSONSerialization.data(withJSONObject: ["statuses": query.nullifiers.map { ["nullifier": $0, "used": false] }])
+            return try JSONSerialization.data(withJSONObject: ["statuses": query.nullifiers.map { ["nullifier": $0, "used": isSpent] }])
         default:
             throw URLError(.unsupportedURL)
         }
@@ -270,6 +283,17 @@ func assertClairveilError<T>(
         XCTAssertEqual(error.message, message, file: file, line: line)
     } catch {
         XCTFail("expected \(code): \(message), got \(error)", file: file, line: line)
+    }
+}
+
+func assertClairveilErrorCode<T>(
+    _ code: ClairveilErrorCode, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> T
+) async {
+    do {
+        _ = try await body()
+        XCTFail("expected \(code)", file: file, line: line)
+    } catch {
+        XCTAssertEqual((error as? ClairveilError)?.code, code, "\(error)", file: file, line: line)
     }
 }
 

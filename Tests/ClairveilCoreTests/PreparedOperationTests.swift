@@ -78,7 +78,9 @@ final class PreparedOperationTests: XCTestCase {
             XCTFail("expected the submitter failure")
         } catch is ScriptedSubmitter.Failure {}
         let replanned = try await reservation(store)
+        let replannedOperation = try await store.ledger.existingOperation(SpendLifecycleScenario.operationID)
         XCTAssertEqual(replanned.status, .replanRequired)
+        XCTAssertEqual(replannedOperation.status, .replanRequired)
         XCTAssertTrue(replanned.tx.isEmpty)
     }
 

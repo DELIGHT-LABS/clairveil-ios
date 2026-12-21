@@ -96,6 +96,24 @@ public struct ReservationLedger: Codable, Equatable, Sendable {
     }
 
     @discardableResult
+    mutating func replan(_ reservationID: String, from: NoteReservationStatus, leaseToken: String?, now: Date,
+                         chainTime: Date?) throws -> (reservation: NoteReservation, operation: NoteOperationStatus?) {
+        let reservation = try transition(reservationID, from: from, to: .replanRequired, leaseToken: leaseToken, now: now, chainTime: chainTime)
+        return (reservation, try reservation.operationID.map { try settleOperation($0, to: .replanRequired, now: now) })
+    }
+
+    mutating func settleOperation(_ operationID: String, to target: NoteOperationStatus, now: Date) throws -> NoteOperationStatus {
+        var operation = try existingOperation(operationID)
+        if operation.status.isTerminal && operation.status != target {
+            return operation.status
+        }
+        operation.status = target
+        operation.updatedAt = now
+        operations[operationID] = operation
+        return target
+    }
+
+    @discardableResult
     mutating func release(_ reservationID: String, now: Date) throws -> NoteReservation {
         try transition(reservationID, from: .reserved, to: .released, leaseToken: nil, now: now, chainTime: nil)
     }

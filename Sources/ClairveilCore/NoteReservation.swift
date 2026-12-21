@@ -111,6 +111,9 @@ public struct OperationOutputEvidence: Codable, Equatable, Sendable {
         self.eventType = eventType
         self.spentNullifiers = spentNullifiers
     }
+
+    static let unobserved = OperationOutputEvidence(outputCommitment: nil, userDisclosureDigest: nil, auditDisclosureDigest: nil, recipientHash: nil,
+                                                    amountHash: nil, denom: nil, batchItemIndex: nil, eventType: nil, spentNullifiers: nil)
 }
 
 public struct ReservationLease: Codable, Equatable, Sendable {

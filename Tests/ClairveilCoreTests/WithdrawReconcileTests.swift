@@ -32,7 +32,7 @@ final class WithdrawReconcileTests: XCTestCase {
         let chain = FakePrivacyChain()
         chain.spent = true
         chain.summaries[ReservationScenario.txHash] = summaries
-        try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
+        _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
         return await store.ledger
     }
 

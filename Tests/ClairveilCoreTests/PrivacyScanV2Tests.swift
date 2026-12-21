@@ -171,6 +171,43 @@ final class PrivacyScanV2Tests: XCTestCase {
         XCTAssertEqual(page.validation, .initial)
     }
 
+    private func transferThenDeposit() throws -> (transfer: [[String: Any]], deposit: [String: Any], page: [String: Any]) {
+        var page = try page("transfer")
+        let transfer = try XCTUnwrap(page["outputs"] as? [[String: Any]])
+        let deposit = try self.page("deposit")
+        let laterHeight = "11"
+        var output = try XCTUnwrap((deposit["outputs"] as? [[String: Any]])?.first)
+        var summary = try XCTUnwrap((deposit["summaries"] as? [[String: Any]])?.first)
+        output["height"] = laterHeight
+        summary["height"] = laterHeight
+        page["summaries"] = try XCTUnwrap(page["summaries"] as? [[String: Any]]) + [summary]
+        page["next_cursor"] = ["height": laterHeight, "global_sequence": try XCTUnwrap(output["global_sequence"]), "output_index": 0]
+        return (transfer, output, page)
+    }
+
+    func testANewEventCannotStartBeforeThePreviousEventsLastOutput() throws {
+        var (transfer, deposit, page) = try transferThenDeposit()
+        let limit = transfer.count + 1
+        page["outputs"] = transfer + [deposit]
+        XCTAssertNoThrow(try response(page).validatedPage(after: .genesis, validation: .initial, limit: limit, eventTypes: []))
+
+        page["outputs"] = Array(transfer.dropLast()) + [deposit]
+        XCTAssertThrowsError(try response(page).validatedPage(after: .genesis, validation: .initial, limit: limit, eventTypes: [])) {
+            assertClairveilFailure($0, .malformedResponse, "cursor advances past incomplete event")
+        }
+    }
+
+    func testTheNextPageCannotLeaveThePreviousPagesEventIncomplete() throws {
+        var (_, deposit, next) = try transferThenDeposit()
+        next["outputs"] = [deposit]
+        let first = try response(page("transfer_first_page")).validatedPage(after: .genesis, validation: .initial, limit: 1, eventTypes: [])
+        let persisted = try JSONDecoder().decode(PrivacyScanValidationState.self, from: try JSONEncoder().encode(first.validation))
+
+        XCTAssertThrowsError(try response(next).validatedPage(after: first.next, validation: persisted, limit: 1, eventTypes: [])) {
+            assertClairveilFailure($0, .malformedResponse, "cursor advances past incomplete event")
+        }
+    }
+
     func testRESTCarriesTheValidationStateAcrossPages() async throws {
         let (rest, session) = restWithScanProtocol()
         defer { session.invalidateAndCancel() }

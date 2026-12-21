@@ -10,10 +10,16 @@ public struct StoredWalletProjection: Equatable, Sendable {
     }
 }
 
+public struct WalletProjectionSync: Sendable {
+    public let projection: StoredWalletProjection
+    public let reconcile: ReconcileReport
+}
+
 public protocol WalletProjectionStore: Sendable {
     func load() async throws -> StoredWalletProjection?
     func revision() async throws -> UInt64?
     func save(_ projection: WalletProjection, expectedRevision: UInt64?) async throws -> StoredWalletProjection
+    func discardCorrupt() async throws
 }
 
 func nextProjectionRevision(current: UInt64?, expected: UInt64?) throws -> UInt64 {

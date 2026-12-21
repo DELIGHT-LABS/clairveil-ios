@@ -25,6 +25,11 @@ public struct ReconcileResult: Equatable, Sendable {
     public let reason: String
 }
 
+public struct ReconcileReport: Sendable {
+    public let results: [String: ReconcileResult]
+    public let failures: [String: any Error]
+}
+
 extension ReservationLedger {
     mutating func reconcile(_ reservationID: String, evidence: OperationEvidence, now: Date, chainTime: Date?) throws -> ReconcileResult {
         let reservation = try existingReservation(reservationID)
@@ -77,14 +82,8 @@ extension ReservationLedger {
         var updated = reservation
         try compareAndSet(&updated, from: reservation.status, to: target, now: now, chainTime: chainTime)
         reservations[reservation.reservationID] = updated
-        guard var operation else { return (updated.status, nil) }
-        if operation.status.isTerminal && operation.status != operationTarget {
-            return (updated.status, operation.status)
-        }
-        operation.status = operationTarget
-        operation.updatedAt = now
-        operations[operation.operationID] = operation
-        return (updated.status, operation.status)
+        guard let operation else { return (updated.status, nil) }
+        return (updated.status, try settleOperation(operation.operationID, to: operationTarget, now: now))
     }
 
     private func settledResult(_ reservationStatus: NoteReservationStatus, _ operationStatus: NoteOperationStatus?,

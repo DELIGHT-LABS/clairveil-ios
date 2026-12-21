@@ -97,7 +97,7 @@ final class ReadonlyNoteScanTests: XCTestCase {
 
         let saved = try await readonlyLifecycle().syncProjection(InMemoryProjectionStore(nil), scanner: rest,
                                                                  lookup: FixedTransactionLookup(.notFound, included: false))
-        let synced = try saved.projection.notes.map(deserializeFoundNote)
+        let synced = try saved.projection.projection.notes.map(deserializeFoundNote)
 
         XCTAssertEqual(synced.map(\.nullifier), [expected.nullifier])
         XCTAssertEqual(synced.map(\.note.amount.description), [expected.amount])

@@ -19,6 +19,8 @@ actor InMemoryProjectionStore: WalletProjectionStore {
         stored = next
         return next
     }
+
+    func discardCorrupt() {}
 }
 
 final class SpendLifecycleTests: XCTestCase {
@@ -26,6 +28,10 @@ final class SpendLifecycleTests: XCTestCase {
 
     private func status(_ store: InMemoryReservationStore) async throws -> NoteReservationStatus {
         try await store.ledger.existingReservation(scenario.reservationID).status
+    }
+
+    private func operationStatus(_ store: InMemoryReservationStore) async throws -> NoteOperationStatus {
+        try await store.ledger.existingOperation(scenario.operationID).status
     }
 
     func testTheIndexKeyIsTheViewScalarBoundToTheLookupKeyID() throws {
@@ -42,13 +48,59 @@ final class SpendLifecycleTests: XCTestCase {
         chain.events[ReservationScenario.txHash] = try scenario.event()
         let lookup = FixedTransactionLookup(.succeeded, included: true)
 
-        try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: lookup)
+        _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: lookup)
 
         XCTAssertEqual(lookup.queried, [ReservationScenario.txHash])
         let ledger = await store.ledger
         XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .confirmedSpent)
         XCTAssertEqual(ledger.reservations[scenario.reservationID]?.broadcastAttemptCount, 1)
         XCTAssertEqual(ledger.operations[scenario.operationID]?.status, .succeeded)
+    }
+
+    func testAManualReviewWithABroadcastSettlesThroughTheTransaction() async throws {
+        let note = try scenario.note()
+        var ledger = try scenario.attemptedLedger(for: note)
+        let mismatched = ObservedTransaction(tx: TxIdentity(txHash: ReservationScenario.otherTxHash, txBytesHash: nil, signDocHash: nil),
+                                             outcome: .failed, output: .unobserved)
+        _ = try ledger.reconcile(scenario.reservationID, evidence: OperationEvidence(transaction: mismatched, nullifierSpent: false),
+                                 now: ReservationScenario.now, chainTime: nil)
+        XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .manualReview)
+        let store = InMemoryReservationStore(ledger)
+        let chain = FakePrivacyChain()
+        chain.spent = true
+        chain.events[ReservationScenario.txHash] = try scenario.event()
+
+        _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease)
+            .reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
+
+        let settled = try await status(store)
+        let operation = try await operationStatus(store)
+        XCTAssertEqual(settled, .confirmedSpent)
+        XCTAssertEqual(operation, .succeeded)
+    }
+
+    func testAReservationLeftBeforeProvingIsReleasedOnceItsAuditBindingExpires() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(ReservationLedger())
+        let reserved = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.now)
+            .reserve([note], operationID: scenario.operationID, prover: try StubChain.prover()) {
+                PrivacySpendPlan(step: .withdraw(recipient: try scenario.account()), inputs: $0)
+            }
+        let lookup = FixedTransactionLookup(.notFound, included: false)
+
+        _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.messageExpiry.addingTimeInterval(-1))
+            .reconcile([note], lookup: lookup)
+        let live = await store.ledger.reservations.values.map(\.status)
+        XCTAssertEqual(live, [.reserved])
+
+        let expired = try scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.messageExpiry)
+        _ = try await expired.reconcile([note], lookup: lookup)
+        let released = await store.ledger.reservations.values.map(\.status)
+        XCTAssertEqual(released, [.released])
+        await assertClairveilErrorCode(.reservationCompareAndSetFailed) {
+            try await expired.prove(reserved, prover: try StubChain.prover())
+        }
+        XCTAssertTrue(lookup.queried.isEmpty)
     }
 
     func testATransferWhoseChainCommitmentDiffersFromThePlanIsAConflict() async throws {
@@ -58,15 +110,16 @@ final class SpendLifecycleTests: XCTestCase {
         chain.spent = true
         chain.events[ReservationScenario.txHash] = try scenario.event(commitment: canonicalFieldHex(1))
 
-        let results = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease)
+        let report = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease)
             .reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
 
         let ledger = await store.ledger
         XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .confirmedSpent)
         XCTAssertEqual(ledger.operations[scenario.operationID]?.status, .conflictSpent)
-        XCTAssertEqual(results, [scenario.reservationID: ReconcileResult(
+        XCTAssertEqual(report.results, [scenario.reservationID: ReconcileResult(
             reservationStatus: .confirmedSpent, operationStatus: .conflictSpent, requiresReview: true,
             reason: "nullifier spent but evidence does not match operation")])
+        XCTAssertTrue(report.failures.isEmpty)
     }
 
     func testABatchEventIsEvidencedByItsItemIndexAndADirectTransferIsNot() async throws {
@@ -84,7 +137,7 @@ final class SpendLifecycleTests: XCTestCase {
             chain.spent = true
             chain.events[ReservationScenario.txHash] = try scenario.event(eventType: eventType)
 
-            try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
+            _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
 
             let operation = await store.ledger.operations[scenario.operationID]
             XCTAssertEqual(operation?.status, outcome, eventType)
@@ -97,7 +150,7 @@ final class SpendLifecycleTests: XCTestCase {
         let store = InMemoryReservationStore(before)
         let lookup = FixedTransactionLookup(.succeeded, included: true)
 
-        try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.now).reconcile([note], lookup: lookup)
+        _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.now).reconcile([note], lookup: lookup)
 
         XCTAssertTrue(lookup.queried.isEmpty)
         let after = await store.ledger
@@ -110,13 +163,13 @@ final class SpendLifecycleTests: XCTestCase {
         let chain = FakePrivacyChain()
         let pending = FixedTransactionLookup(.pending, included: false)
 
-        try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: pending)
+        _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: pending)
         let waiting = try await status(store)
         XCTAssertEqual(waiting, .unknown)
 
         chain.spent = true
         chain.events[ReservationScenario.txHash] = try scenario.event()
-        try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: pending)
+        _ = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease).reconcile([note], lookup: pending)
         let settled = try await status(store)
         XCTAssertEqual(settled, .confirmedSpent)
     }
@@ -127,15 +180,38 @@ final class SpendLifecycleTests: XCTestCase {
         let chain = FakePrivacyChain()
         let lifecycle = try scenario.lifecycle(chain, store: store, at: scenario.afterLease)
 
-        try await lifecycle.reconcile([note], lookup: InclusionAfterLookup(chain: chain))
+        _ = try await lifecycle.reconcile([note], lookup: InclusionAfterLookup(chain: chain))
         let waiting = try await status(store)
         XCTAssertEqual(waiting, .unknown)
 
         chain.events[ReservationScenario.txHash] = try scenario.event()
-        try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
+        _ = try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.succeeded, included: true))
         let ledger = await store.ledger
         XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .confirmedSpent)
         XCTAssertEqual(ledger.operations[scenario.operationID]?.status, .succeeded)
+    }
+
+    func testASpentNoteWhoseTransactionIsNotIndexedYetWaitsForTheMessageExpiry() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(try scenario.attemptedLedger(for: note))
+        let chain = FakePrivacyChain()
+        chain.spent = true
+        let missing = FixedTransactionLookup(.notFound, included: false)
+        let expiry = ReservationScenario.messageExpiry
+        let lifecycle = try scenario.lifecycle(chain, store: store, at: expiry.addingTimeInterval(TimeInterval(StubChain.spendExpirySeconds)))
+
+        chain.blockTime = expiry.addingTimeInterval(-1)
+        let waiting = try await lifecycle.reconcile([note], lookup: missing)
+        XCTAssertTrue(waiting.results.isEmpty)
+        let held = await store.ledger
+        XCTAssertEqual(held.reservations[scenario.reservationID]?.status, .unknown)
+        XCTAssertEqual(held.operations[scenario.operationID]?.status, .unknown)
+
+        chain.blockTime = expiry
+        let settled = try await lifecycle.reconcile([note], lookup: missing)
+        XCTAssertEqual(settled.results[scenario.reservationID]?.reservationStatus, .confirmedSpent)
+        XCTAssertEqual(settled.results[scenario.reservationID]?.operationStatus, .conflictSpent)
+        XCTAssertEqual(settled.results[scenario.reservationID]?.requiresReview, true)
     }
 
     func testAnUnknownBroadcastIsReplannedOnlyOnceTheChainReachesItsMessageExpiry() async throws {
@@ -148,15 +224,18 @@ final class SpendLifecycleTests: XCTestCase {
         let lifecycle = try scenario.lifecycle(chain, store: store, at: deviceClockPastExpiry)
 
         chain.blockTime = expiry.addingTimeInterval(-1)
-        try await lifecycle.reconcile([note], lookup: missing)
+        _ = try await lifecycle.reconcile([note], lookup: missing)
         let waiting = try await status(store)
         XCTAssertEqual(waiting, .unknown)
 
         chain.blockTime = expiry
-        let results = try await lifecycle.reconcile([note], lookup: missing)
+        let report = try await lifecycle.reconcile([note], lookup: missing)
         let replanned = try await status(store)
+        let operation = try await operationStatus(store)
         XCTAssertEqual(replanned, .replanRequired)
-        XCTAssertEqual(results[scenario.reservationID]?.reservationStatus, .replanRequired)
+        XCTAssertEqual(operation, .replanRequired)
+        XCTAssertEqual(report.results[scenario.reservationID]?.reservationStatus, .replanRequired)
+        XCTAssertEqual(report.results[scenario.reservationID]?.operationStatus, .replanRequired)
     }
 
     func testAbandonedWorkIsReplannedOnceItsLeaseExpires() async throws {
@@ -166,12 +245,14 @@ final class SpendLifecycleTests: XCTestCase {
         let lookup = FixedTransactionLookup(.notFound, included: false)
 
         for store in [proving, unsubmitted] {
-            try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.now).reconcile([note], lookup: lookup)
+            _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: ReservationScenario.now).reconcile([note], lookup: lookup)
             let live = try await status(store)
             XCTAssertTrue(live == .proving || live == .proofReady)
-            try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease).reconcile([note], lookup: lookup)
+            _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease).reconcile([note], lookup: lookup)
             let replanned = try await status(store)
+            let operation = try await operationStatus(store)
             XCTAssertEqual(replanned, .replanRequired)
+            XCTAssertEqual(operation, .replanRequired)
         }
         XCTAssertTrue(lookup.queried.isEmpty)
     }
@@ -188,14 +269,17 @@ final class SpendLifecycleTests: XCTestCase {
         let lifecycle = try scenario.lifecycle(chain, store: store, at: handoffExpiry.addingTimeInterval(TimeInterval(StubChain.spendExpirySeconds)))
 
         chain.blockTime = handoffExpiry.addingTimeInterval(-1)
-        try await lifecycle.reconcile([note], lookup: lookup)
+        _ = try await lifecycle.reconcile([note], lookup: lookup)
         let handedOff = try await status(store)
         XCTAssertEqual(handedOff, .proofReady)
 
         chain.blockTime = handoffExpiry
-        try await lifecycle.reconcile([note], lookup: lookup)
+        let report = try await lifecycle.reconcile([note], lookup: lookup)
         let settled = try await status(store)
+        let operation = try await operationStatus(store)
         XCTAssertEqual(settled, .confirmedSpent)
+        XCTAssertEqual(operation, .conflictSpent)
+        XCTAssertEqual(report.results[scenario.reservationID]?.requiresReview, true)
     }
 
     func testAnExpiredRelayHandoffIsReplannedByTheChainClockWhileTheDeviceClockLags() async throws {
@@ -208,10 +292,12 @@ final class SpendLifecycleTests: XCTestCase {
         chain.blockTime = handoffExpiry.addingTimeInterval(1)
         let lifecycle = try scenario.lifecycle(chain, store: store, at: handoffExpiry.addingTimeInterval(-1))
 
-        try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
+        _ = try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
 
         let replanned = try await status(store)
+        let operation = try await operationStatus(store)
         XCTAssertEqual(replanned, .replanRequired)
+        XCTAssertEqual(operation, .replanRequired)
     }
 
     func testABroadcastRelayHandoffWaitsForTheChainClockNotTheDeviceClock() async throws {
@@ -227,13 +313,13 @@ final class SpendLifecycleTests: XCTestCase {
         chain.blockTime = handoffExpiry.addingTimeInterval(-1)
         let lifecycle = try scenario.lifecycle(chain, store: store, at: handoffExpiry.addingTimeInterval(TimeInterval(StubChain.spendExpirySeconds)))
 
-        try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
+        _ = try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
 
         let held = try await status(store)
         XCTAssertEqual(held, .unknown)
     }
 
-    func testAMissingNullifierAnswerFailsWithoutMovingTheReservation() async throws {
+    func testAMissingNullifierAnswerIsReportedWithoutMovingTheReservation() async throws {
         let note = try scenario.note()
         let before = try scenario.attemptedLedger(for: note)
         let store = InMemoryReservationStore(before)
@@ -241,19 +327,81 @@ final class SpendLifecycleTests: XCTestCase {
         chain.answersNullifiers = false
         let nullifier = try canonicalNullifierKey(note.nullifier)
 
-        await assertClairveilError(.malformedResponse, "nullifier status is missing for \(nullifier)") {
-            try await scenario.lifecycle(chain, store: store, at: scenario.afterLease)
-                .reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
-        }
+        let report = try await scenario.lifecycle(chain, store: store, at: scenario.afterLease)
+            .reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
+
+        XCTAssertTrue(report.results.isEmpty)
+        assertClairveilFailure(try XCTUnwrap(report.failures[scenario.reservationID]), .malformedResponse, "nullifier status is missing for \(nullifier)")
         let after = try await store.ledger.existingReservation(scenario.reservationID)
         XCTAssertEqual(after.status, .unknown)
         XCTAssertEqual(after.tx, before.reservations[scenario.reservationID]?.tx)
     }
 
+    private static let abandonedReservationID = "r-2"
+
+    private func ledgerWithAnAbandonedProof(besides note: FoundNote) throws -> ReservationLedger {
+        var ledger = try scenario.attemptedLedger(for: note)
+        try ledger.reserve([ReserveInput(
+            reservation: ReservationRequest(reservationID: Self.abandonedReservationID, noteID: "note-\(Self.abandonedReservationID)",
+                                            ownerKeyID: StubChain.keys.view.pubKeyHex, nullifierLookupKey: "lk-2",
+                                            nullifierLookupKeyID: noteReservationLookupKeyID, operationID: nil, audit: nil),
+            operation: nil)], now: ReservationScenario.now)
+        _ = try ReservationScenario.leaseIntoProving(&ledger, [Self.abandonedReservationID])
+        return ledger
+    }
+
+    func testAReservationThatFailsToReconcileIsReportedWhileTheOthersSettle() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(try ledgerWithAnAbandonedProof(besides: note))
+        let failure = ClairveilError(code: .transportFailed, message: "lookup is down")
+
+        let report = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease)
+            .reconcile([note], lookup: FailingTransactionLookup(failure: failure))
+
+        XCTAssertEqual(report.failures.keys.sorted(), [scenario.reservationID])
+        assertClairveilFailure(try XCTUnwrap(report.failures[scenario.reservationID]), .transportFailed, failure.message)
+        let ledger = await store.ledger
+        XCTAssertEqual(ledger.reservations[scenario.reservationID]?.status, .unknown)
+        XCTAssertEqual(ledger.reservations[Self.abandonedReservationID]?.status, .replanRequired)
+    }
+
+    func testACancelledReconcileStopsInsteadOfReportingTheCancellation() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(try ledgerWithAnAbandonedProof(besides: note))
+
+        do {
+            _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease)
+                .reconcile([note], lookup: FailingTransactionLookup(failure: CancellationError()))
+            XCTFail("expected the cancellation to propagate")
+        } catch is CancellationError {}
+
+        let abandoned = try await store.ledger.existingReservation(Self.abandonedReservationID).status
+        XCTAssertEqual(abandoned, .proving)
+    }
+
+    func testSyncScansAndReportsAReservationThatFailsToReconcile() async throws {
+        let note = try scenario.note()
+        let store = InMemoryReservationStore(try scenario.attemptedLedger(for: note))
+        let (ledger, rest) = try pages([ScanLedger.genesisKey: "empty"])
+        let stored = WalletProjection(cursor: .genesis, validation: .initial, notes: [try serializeFoundNote(note, asset: try StubChain.asset())])
+        let projections = InMemoryProjectionStore(StoredWalletProjection(projection: stored, revision: 1))
+        let failure = ClairveilError(code: .transportFailed, message: "lookup is down")
+
+        let synced = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease)
+            .syncProjection(projections, scanner: rest, lookup: FailingTransactionLookup(failure: failure))
+
+        XCTAssertEqual(ledger.requestedCursors, [ScanLedger.genesisKey])
+        XCTAssertEqual(synced.projection.revision, 2)
+        XCTAssertTrue(synced.reconcile.results.isEmpty)
+        assertClairveilFailure(try XCTUnwrap(synced.reconcile.failures[scenario.reservationID]), .transportFailed, failure.message)
+    }
+
     func testAFailedProofReplansButATimedOutProofKeepsProving() async throws {
         let note = try scenario.note()
-        for (failure, expected) in [(FakePrivacyChain.Unanswered() as Error, NoteReservationStatus.replanRequired),
-                                    (ClairveilError(code: .transportTimedOut, message: "prover request exceeded its deadline"), NoteReservationStatus.proving)] {
+        for (failure, expected, operation) in [
+            (FakePrivacyChain.Unanswered() as Error, NoteReservationStatus.replanRequired, NoteOperationStatus.replanRequired),
+            (ClairveilError(code: .transportTimedOut, message: "prover request exceeded its deadline"), NoteReservationStatus.proving, NoteOperationStatus.planned),
+        ] {
             let store = InMemoryReservationStore(ReservationLedger())
             let chain = FakePrivacyChain()
             chain.unanswered = failure
@@ -267,6 +415,7 @@ final class SpendLifecycleTests: XCTestCase {
             } catch {}
             let ledger = await store.ledger
             XCTAssertEqual(ledger.reservations.values.map(\.status), [expected])
+            XCTAssertEqual(ledger.operations.values.map(\.status), [operation])
         }
     }
 
@@ -334,7 +483,7 @@ final class SpendLifecycleTests: XCTestCase {
             let saved = try await lifecycle.syncProjection(projections, scanner: rest, lookup: FixedTransactionLookup(.notFound, included: false))
 
             XCTAssertEqual(ledger.requestedCursors, [requested])
-            XCTAssertEqual(saved.revision, 2)
+            XCTAssertEqual(saved.projection.revision, 2)
         }
     }
 
@@ -352,7 +501,7 @@ final class SpendLifecycleTests: XCTestCase {
         let saved = try await lifecycle.rescanProjection(projections, scanner: rest, lookup: FixedTransactionLookup(.notFound, included: false), progress: nil)
 
         XCTAssertEqual(ledger.requestedCursors, [ScanLedger.genesisKey])
-        XCTAssertEqual(saved.revision, 2)
+        XCTAssertEqual(saved.projection.revision, 2)
         let reconciled = try await status(store)
         XCTAssertEqual(reconciled, .replanRequired)
     }
@@ -372,13 +521,60 @@ final class SpendLifecycleTests: XCTestCase {
             _ = try await lifecycle.syncProjection(projections, scanner: rest, lookup: lookup)
             XCTFail("expected sync to refuse a projection of another wallet version")
         } catch let error as ClairveilError {
-            XCTAssertEqual(error.code, .storeUnreadable)
+            XCTAssertEqual(error.code, .storeCorrupt)
         }
         let saved = try await lifecycle.rescanProjection(projections, scanner: rest, lookup: lookup, progress: nil)
 
-        XCTAssertEqual(saved.revision, stale.revision + 1)
+        XCTAssertEqual(saved.projection.revision, stale.revision + 1)
         let reloaded = try await projections.load()
-        XCTAssertEqual(reloaded, saved)
+        XCTAssertEqual(reloaded, saved.projection)
+    }
+
+    func testRescanDiscardsAProjectionFileThatDoesNotDecodeAndRebuildsItFromGenesis() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let projections = PrivacyFileStorage(directory: directory, protection: .completeUntilFirstUserAuthentication)
+            .walletProjectionStore(identityKey: UUID().uuidString)
+        _ = try await projections.save(.genesis, expectedRevision: nil)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }
+        XCTAssertEqual(files.count, 1)
+        for file in files {
+            try Data("{".utf8).write(to: file)
+        }
+        let lifecycle = try scenario.lifecycle(FakePrivacyChain(), store: InMemoryReservationStore(ReservationLedger()), at: scenario.afterLease)
+        let lookup = FixedTransactionLookup(.notFound, included: false)
+        let (_, rest) = try pages([ScanLedger.genesisKey: "batch"])
+
+        await assertClairveilErrorCode(.storeCorrupt) {
+            try await lifecycle.syncProjection(projections, scanner: rest, lookup: lookup)
+        }
+        let saved = try await lifecycle.rescanProjection(projections, scanner: rest, lookup: lookup, progress: nil)
+
+        XCTAssertEqual(saved.projection.revision, 1)
+        let reloaded = try await projections.load()
+        XCTAssertEqual(reloaded, saved.projection)
+    }
+
+    func testRescanNeverDiscardsAReservationStoreThatDoesNotDecode() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = PrivacyFileStorage(directory: directory, protection: .completeUntilFirstUserAuthentication)
+        let identityKey = UUID().uuidString
+        let reservations = storage.reservationStore(identityKey: identityKey)
+        _ = try await reservations.update { try $0.reserve([ReservationScenario.input("r-1", lookupKey: "lk-1")], now: ReservationScenario.now) }
+        let file = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasSuffix(".reservations.json") })
+        let corrupt = Data("{".utf8)
+        try corrupt.write(to: file)
+        let lifecycle = try scenario.lifecycle(FakePrivacyChain(), store: reservations, at: scenario.afterLease)
+        let (_, rest) = try pages([ScanLedger.genesisKey: "batch"])
+
+        await assertClairveilErrorCode(.storeCorrupt) {
+            try await lifecycle.rescanProjection(storage.walletProjectionStore(identityKey: identityKey), scanner: rest,
+                                                 lookup: FixedTransactionLookup(.notFound, included: false), progress: nil)
+        }
+
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
     }
 
     private func rewriteProjectionVersion(in directory: URL, to version: Int) throws {
@@ -401,8 +597,8 @@ final class SpendLifecycleTests: XCTestCase {
             reports.append($0)
         }
 
-        XCTAssertEqual(saved.revision, 2)
-        XCTAssertEqual(saved.projection.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 1))
+        XCTAssertEqual(saved.projection.revision, 2)
+        XCTAssertEqual(saved.projection.projection.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 1))
         XCTAssertEqual(ledger.requestedCursors, [ScanLedger.genesisKey, Self.firstPageKey])
         XCTAssertEqual(reports.all, [
             WalletScanProgress(pagesScanned: 1, scannedHeight: 10, latestHeight: ScanLedger.latestHeight),
@@ -449,11 +645,11 @@ final class SpendLifecycleTests: XCTestCase {
             try context.planRelayWithdraw(recipient: account, amount: 7, notes: notes)
         }
         let spendable = try await lifecycle.markingReserved(notes)
-        let projection = try await lifecycle.syncProjection(storage.walletProjectionStore(identityKey: identityKey), scanner: rest, lookup: lookup)
+        let synced = try await lifecycle.syncProjection(storage.walletProjectionStore(identityKey: identityKey), scanner: rest, lookup: lookup)
         try await lifecycle.release(reserved)
 
         XCTAssertEqual(spendable.compactMap(\.reservationID), reserved.reservations.map(\.reservationID))
-        XCTAssertEqual(projection.revision, 1)
+        XCTAssertEqual(synced.projection.revision, 1)
         let reopened = try await storage.reservationStore(identityKey: identityKey).read()
         XCTAssertEqual(reopened.reservations.values.map(\.status), [.released])
         XCTAssertTrue(lookup.queried.isEmpty)

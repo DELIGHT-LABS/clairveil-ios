@@ -10,7 +10,7 @@ A spend can stop at any point after its notes are chosen: the app is suspended w
 let storage = PrivacyFileStorage(directory: directory, protection: .completeUntilFirstUserAuthentication)
 let lifecycle = try ClairveilSpendLifecycle(store: storage.reservationStore(identityKey: identityKey), context: context,
                                             keys: keys, account: account, leasePolicy: .shieldedSpend)
-let projection = try await lifecycle.syncProjection(storage.walletProjectionStore(identityKey: identityKey), scanner: rest, lookup: lookup)
+let synced = try await lifecycle.syncProjection(storage.walletProjectionStore(identityKey: identityKey), scanner: rest, lookup: lookup)
 ```
 
 ## Run a spend
@@ -31,24 +31,30 @@ A lifecycle over a read-only key set syncs, rescans and reconciles; reserving an
 
 ## Outcomes
 
+- **App stops before proving:** the notes stay reserved until the spend's expiry passes, then a reconcile releases them; proving that spend afterwards throws.
 - **Proof fails:** the notes need a new plan.
 - **App stops while proving:** the notes stay reserved until the reservation's lease of ``ReservationLeasePolicy/shieldedSpend`` expires, then need a new plan.
 - **Submission fails before the broadcast:** the notes need a new plan.
 - **Broadcast answer is lost, or the node rejects the transaction:** the outcome is unknown until reconciled; nothing is broadcast again.
-- **Relayed withdrawal handed off:** the notes stay reserved until the chain's block time reaches the payload's expiry, because the relayer can still submit it.
+- **Relayed withdrawal handed off:** the notes stay reserved until the chain's block time reaches the payload's expiry, because the relayer can still submit it. Then an unspent note needs a new plan, and a spent one settles as spent with a result that requires review, since the device never saw the relayer's transaction.
+
+Whenever notes need a new plan, their operation does too, unless it already settled.
 
 ## Reconcile
 
-``ClairveilSpendLifecycle/reconcile(_:lookup:)`` reads each input's nullifier on chain, then looks up its transaction with your ``PrivacyTransactionLookup``, and returns a ``ReconcileResult`` for each broadcast it settled, keyed by reservation ID:
+``ClairveilSpendLifecycle/reconcile(_:lookup:)`` reads each input's nullifier on chain, then looks up its transaction with your ``PrivacyTransactionLookup``, and returns a ``ReconcileReport``. Its ``ReconcileReport/results`` hold a ``ReconcileResult`` for each broadcast it settled, keyed by reservation ID:
 
 - A transaction that succeeded with the expected output settles its notes as spent.
-- A spent note without matching transaction evidence needs review: its ``ReconcileResult/requiresReview`` is `true`.
+- A spent note without matching transaction evidence needs review: its ``ReconcileResult/requiresReview`` is `true`. While the lookup does not find the transaction yet, the reconcile waits until the chain's block time reaches the message expiry, so an indexer that lags behind the nullifier is not mistaken for a conflict.
 - A failed transaction, or an unknown one the chain no longer accepts because its expiry has passed in chain time, frees the notes for a new plan.
+- A reservation in manual review that recorded a broadcast is settled by the same evidence, so a later spent or failed answer brings it out of review.
 
 A transfer is matched by its output commitment and audit disclosure digest, a batch by its first payment's output, and a withdrawal, which creates no output, by its transaction and spent input nullifiers.
+
+A reservation that cannot be settled this time, because a query failed or the chain's answer was rejected, keeps its state and its error goes into ``ReconcileReport/failures`` under its reservation ID; the other reservations are still settled. Only a cancelled task stops the reconcile.
 
 ## Storage
 
 ``PrivacyFileStorage`` keeps, per identity, the wallet projection and the reservations in separate files of the directory you choose, with the ``PrivacyFileProtection`` you choose. A projection saved by a concurrent sync of the same identity is never overwritten; the second save fails with ``ClairveilErrorCode/projectionRevisionConflict``.
 
-``ClairveilSpendLifecycle/syncProjection(_:scanner:lookup:progress:)`` reconciles reservations, then scans from the stored cursor and saves every page, so an interrupted sync resumes from its last page. ``ClairveilSpendLifecycle/rescanProjection(_:scanner:lookup:progress:)`` rebuilds the projection from the chain's first block. Neither releases a reservation it cannot settle.
+``ClairveilSpendLifecycle/syncProjection(_:scanner:lookup:progress:)`` reconciles reservations, then scans from the stored cursor and saves every page, so an interrupted sync resumes from its last page. ``ClairveilSpendLifecycle/rescanProjection(_:scanner:lookup:progress:)`` rebuilds the projection from the chain's first block, first discarding a stored projection that does not decode. Neither releases a reservation it cannot settle, and neither touches a reservation store that does not decode. Both return a ``WalletProjectionSync`` with the saved projection and the ``ReconcileReport``; a reservation that fails to reconcile does not stop the scan.

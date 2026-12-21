@@ -100,6 +100,16 @@ public actor FileWalletProjectionStore: WalletProjectionStore {
             return StoredWalletProjection(projection: projection, revision: revision)
         }
     }
+
+    public func discardCorrupt() throws {
+        try file.locked {
+            do {
+                _ = try file.read(RevisedProjection.self)
+            } catch let error as ClairveilError where error.code == .storeCorrupt {
+                try file.remove()
+            }
+        }
+    }
 }
 
 public actor FileReservationStore: ReservationStore {
@@ -134,7 +144,7 @@ struct DurableJSONFile: Sendable {
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch {
-            throw ClairveilError(code: .storeUnreadable, message: "\(url.lastPathComponent) is not a valid store: \(error.localizedDescription)")
+            throw ClairveilError(code: .storeCorrupt, message: "\(url.lastPathComponent) is not a valid store: \(error.localizedDescription)")
         }
     }
 
@@ -151,7 +161,16 @@ struct DurableJSONFile: Sendable {
         defer { unlink(temporary.path) }
         try writeSynced(data, to: temporary)
         try posix(rename(temporary.path, url.path), "could not be replaced")
-        let directoryDescriptor = open(directory.path, O_RDONLY)
+        try syncDirectory()
+    }
+
+    func remove() throws {
+        try posix(unlink(url.path), "could not be removed")
+        try syncDirectory()
+    }
+
+    private func syncDirectory() throws {
+        let directoryDescriptor = open(url.deletingLastPathComponent().path, O_RDONLY)
         try posix(directoryDescriptor, "directory could not be opened")
         defer { close(directoryDescriptor) }
         try posix(fcntl(directoryDescriptor, F_FULLFSYNC), "directory could not be synced")

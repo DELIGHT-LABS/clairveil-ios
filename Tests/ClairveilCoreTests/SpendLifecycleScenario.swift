@@ -50,6 +50,14 @@ final class FixedTransactionLookup: PrivacyTransactionLookup {
     }
 }
 
+struct FailingTransactionLookup: PrivacyTransactionLookup {
+    let failure: Error
+
+    func transactionStatus(txHash: String) async throws -> PrivacyTransactionStatus {
+        throw failure
+    }
+}
+
 struct InclusionAfterLookup: PrivacyTransactionLookup {
     let chain: FakePrivacyChain
 

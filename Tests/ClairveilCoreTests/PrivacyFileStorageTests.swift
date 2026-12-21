@@ -44,7 +44,7 @@ final class PrivacyFileStorageTests: XCTestCase {
         XCTAssertEqual(stored?.projection.cursor.height, 2)
     }
 
-    func testAnUnreadableStoreFailsInsteadOfLoadingEmpty() async throws {
+    func testAStoreThatDoesNotDecodeFailsAsCorruptInsteadOfLoadingEmpty() async throws {
         let projectionStore = storage.walletProjectionStore(identityKey: identityKey)
         let reservationStore = storage.reservationStore(identityKey: identityKey)
         _ = try await projectionStore.save(projection(height: 1), expectedRevision: nil)
@@ -54,16 +54,50 @@ final class PrivacyFileStorageTests: XCTestCase {
         }
         do {
             _ = try await projectionStore.load()
-            XCTFail("expected an unreadable projection store")
+            XCTFail("expected a corrupt projection store")
         } catch let error as ClairveilError {
-            XCTAssertEqual(error.code, .storeUnreadable)
+            XCTAssertEqual(error.code, .storeCorrupt)
         }
         do {
             _ = try await reservationStore.read()
-            XCTFail("expected an unreadable reservation store")
+            XCTFail("expected a corrupt reservation store")
         } catch let error as ClairveilError {
-            XCTAssertEqual(error.code, .storeUnreadable)
+            XCTAssertEqual(error.code, .storeCorrupt)
         }
+    }
+
+    private func projectionFile() throws -> URL {
+        try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasSuffix(".projection.json") })
+    }
+
+    func testDiscardingACorruptProjectionRemovesOnlyAFileThatDoesNotDecode() async throws {
+        let store = storage.walletProjectionStore(identityKey: identityKey)
+        let saved = try await store.save(projection(height: 1), expectedRevision: nil)
+        try await store.discardCorrupt()
+        let kept = try await store.load()
+        XCTAssertEqual(kept, saved)
+
+        try Data("{".utf8).write(to: try projectionFile())
+        try await store.discardCorrupt()
+
+        let discarded = try await store.load()
+        XCTAssertNil(discarded)
+    }
+
+    func testAProjectionFileThatCannotBeReadIsUnreadableAndIsNotDiscarded() async throws {
+        let store = storage.walletProjectionStore(identityKey: identityKey)
+        _ = try await store.save(projection(height: 1), expectedRevision: nil)
+        let file = try projectionFile()
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+
+        await assertClairveilErrorCode(.storeUnreadable) { try await store.load() }
+        await assertClairveilErrorCode(.storeUnreadable) { try await store.discardCorrupt() }
+
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
     }
 
     func testReservationsSurviveReopeningAndLiveApartFromTheProjection() async throws {
@@ -83,6 +117,16 @@ final class PrivacyFileStorageTests: XCTestCase {
         let ledger = try await storage.reservationStore(identityKey: identityKey).read()
 
         XCTAssertTrue(ledger.reservations.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".json") }, [])
+    }
+
+    func testMarkingReservedNotesWritesNoLedger() async throws {
+        let lifecycle = try SpendLifecycleScenario.lifecycle(FakePrivacyChain(), store: storage.reservationStore(identityKey: identityKey),
+                                                             at: ReservationScenario.now)
+
+        let marked = try await lifecycle.markingReserved([try SpendLifecycleScenario.note()])
+
+        XCTAssertEqual(marked.map(\.reservationID), [nil])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".json") }, [])
     }
 

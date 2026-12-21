@@ -169,7 +169,7 @@ private actor LedgerSubmissionJournal: PrivacySubmissionObserver {
             try await store.update { [leases, clock] ledger in
                 let now = clock()
                 for lease in leases {
-                    try ledger.transition(lease.reservationID, from: .proofReady, to: .replanRequired, leaseToken: lease.leaseToken, now: now, chainTime: nil)
+                    try ledger.replan(lease.reservationID, from: .proofReady, leaseToken: lease.leaseToken, now: now, chainTime: nil)
                 }
             }
             return

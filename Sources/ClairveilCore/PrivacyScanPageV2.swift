@@ -9,25 +9,34 @@ public struct PrivacyScanPageV2 {
 }
 
 public struct PrivacyScanValidationState: Codable, Equatable, Sendable {
-    public static let initial = PrivacyScanValidationState(batchSelfViewByEvent: [:])
+    public static let initial = PrivacyScanValidationState(batchSelfViewByEvent: [:], remainingOutputs: 0)
 
     private var batchSelfViewByEvent: [String: Bool]
+    private var remainingOutputs: UInt32
 
-    private init(batchSelfViewByEvent: [String: Bool]) {
+    private init(batchSelfViewByEvent: [String: Bool], remainingOutputs: UInt32) {
         self.batchSelfViewByEvent = batchSelfViewByEvent
+        self.remainingOutputs = remainingOutputs
     }
 
     private enum CodingKeys: String, CodingKey {
         case batchSelfViewByEvent = "batch_self_view_by_event"
+        case remainingOutputs = "remaining_outputs"
+    }
+
+    fileprivate func requireCompleteEvent() throws {
+        try requireScan(remainingOutputs == 0, "cursor advances past incomplete event")
     }
 
     fileprivate mutating func record(_ output: PrivacyScanRecordV2, summary: PrivacyScanRecordV2) throws {
+        if output.outputIndex == 0 { try requireCompleteEvent() }
+        remainingOutputs = summary.outputCount - output.outputIndex - 1
         guard output.eventType == PrivacyEventType.batchTransferV1 else { return }
         let present = !output.selfViewDisclosurePayload.isEmpty
         if let expected = batchSelfViewByEvent[output.eventKey] {
             try requireScan(expected == present, "batch self-view disclosure is not all-or-none")
         }
-        batchSelfViewByEvent[output.eventKey] = output.outputIndex + 1 == summary.outputCount ? nil : present
+        batchSelfViewByEvent[output.eventKey] = remainingOutputs == 0 ? nil : present
     }
 }
 
@@ -400,10 +409,11 @@ extension PrivacyScanV2Response {
         if let last = outputs.last {
             try requireScan(next >= last.cursor, "next cursor precedes last output")
             if next != last.cursor {
-                try requireScan(last.outputIndex + 1 == byEvent[last.eventKey]?.outputCount, "cursor advances past incomplete event")
+                try validation.requireCompleteEvent()
                 try validateZeroOutputAdvance(from: last.cursor, next: next, summaries: byEvent)
             }
         } else if after < next && !eventTypes.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            try validation.requireCompleteEvent()
             try validateZeroOutputAdvance(from: after, next: next, summaries: byEvent)
         }
         try requireScan(!hasMore || after < next, "has_more cursor did not advance")

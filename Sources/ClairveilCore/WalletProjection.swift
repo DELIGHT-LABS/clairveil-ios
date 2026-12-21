@@ -28,7 +28,7 @@ public struct WalletProjection: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let version = try container.decode(Int.self, forKey: .version)
         guard version == walletProjectionVersion else {
-            throw ClairveilError(code: ClairveilErrorCode.storeUnreadable, message: "unsupported local wallet version \(version)")
+            throw ClairveilError(code: ClairveilErrorCode.storeCorrupt, message: "unsupported local wallet version \(version)")
         }
         cursor = PrivacyScanCursorV1(height: try container.decode(Int.self, forKey: .lastHeight),
                                      globalSequence: try container.decodeIfPresent(Int.self, forKey: .lastSequence) ?? 0,
@@ -60,14 +60,13 @@ struct WalletProjectionPage: Equatable, Sendable {
 }
 
 extension ClairveilPrivacyREST {
-    func scanWalletProjectionPage(keys: ClairveilKeySet, from projection: WalletProjection,
-                                         refreshingSpentNotes: Bool) async throws -> WalletProjectionPage {
+    func scanWalletProjectionPage(keys: ClairveilKeySet, from projection: WalletProjection) async throws -> WalletProjectionPage {
         let page = try await privacyScanPage(after: projection.cursor, validation: projection.validation,
                                              limit: Self.scanPageLimit).page
         let discovered = try await scanFoundNotesV2(keys: keys, outputs: page.outputs, checkNullifiers: checkNullifiers)
         let known = try projection.notes.map(deserializeFoundNote)
         let notes = normalizeFoundNotes(
-            (refreshingSpentNotes ? try await resolveFoundNotes(known, checkNullifiers: checkNullifiers) : known) + discovered)
+            (page.hasMore ? known : try await resolveFoundNotes(known, checkNullifiers: checkNullifiers)) + discovered)
         var assets = Dictionary(try projection.notes.filter { !$0.assetDenom.isEmpty }.map(storedNoteAsset).map { ($0.assetID, $0) }, uniquingKeysWith: { stored, _ in stored })
         for assetID in Set(notes.map(\.note.assetID)) where assets[assetID] == nil {
             assets[assetID] = try await assetByID(assetID)

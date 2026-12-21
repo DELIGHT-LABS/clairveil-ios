@@ -85,9 +85,8 @@ public struct ClairveilSpendLifecycle {
     }
 
     public func markingReserved(_ notes: [FoundNote]) async throws -> [FoundNote] {
-        try await store.update { ledger in
-            try indexKey.withBytes { try ledger.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: $0) }
-        }
+        let ledger = try await store.read()
+        return try indexKey.withBytes { try ledger.markingReservedNotes(notes, ownerKeyID: ownerKeyID, indexKey: $0) }
     }
 
     public func reserve(_ notes: [FoundNote], operationID: String, prover: PrivacySpendProver,
@@ -143,20 +142,30 @@ public struct ClairveilSpendLifecycle {
 
     public func syncProjection(_ projections: some WalletProjectionStore, scanner: ClairveilPrivacyREST,
                                lookup: some PrivacyTransactionLookup,
-                               progress: (@Sendable (WalletScanProgress) -> Void)? = nil) async throws -> StoredWalletProjection {
+                               progress: (@Sendable (WalletScanProgress) -> Void)? = nil) async throws -> WalletProjectionSync {
         let stored = try await projections.load()
         let projection = stored?.projection ?? .genesis
-        try await reconcile(try projection.notes.map(deserializeFoundNote), lookup: lookup)
+        let reconciled = try await reconcile(try projection.notes.map(deserializeFoundNote), lookup: lookup)
         let start = projection.cursor.height > (try await scanner.latestBlockHeight()) ? WalletProjection.genesis : projection
-        return try await scanPages(projections, scanner: scanner, from: start, revision: stored?.revision, progress: progress)
+        return WalletProjectionSync(
+            projection: try await scanPages(projections, scanner: scanner, from: start, revision: stored?.revision, progress: progress),
+            reconcile: reconciled)
     }
 
     public func rescanProjection(_ projections: some WalletProjectionStore, scanner: ClairveilPrivacyREST,
                                  lookup: some PrivacyTransactionLookup,
-                                 progress: (@Sendable (WalletScanProgress) -> Void)?) async throws -> StoredWalletProjection {
-        let rebuilt = try await scanPages(projections, scanner: scanner, from: .genesis, revision: try await projections.revision(), progress: progress)
-        try await reconcile(try rebuilt.projection.notes.map(deserializeFoundNote), lookup: lookup)
-        return rebuilt
+                                 progress: (@Sendable (WalletScanProgress) -> Void)?) async throws -> WalletProjectionSync {
+        let rebuilt = try await scanPages(projections, scanner: scanner, from: .genesis, revision: try await rebuildRevision(projections), progress: progress)
+        return WalletProjectionSync(projection: rebuilt, reconcile: try await reconcile(try rebuilt.projection.notes.map(deserializeFoundNote), lookup: lookup))
+    }
+
+    private func rebuildRevision(_ projections: some WalletProjectionStore) async throws -> UInt64? {
+        do {
+            return try await projections.revision()
+        } catch let error as ClairveilError where error.code == .storeCorrupt {
+            try await projections.discardCorrupt()
+            return nil
+        }
     }
 
     private func scanPages(_ projections: some WalletProjectionStore, scanner: ClairveilPrivacyREST, from start: WalletProjection,
@@ -166,7 +175,7 @@ public struct ClairveilSpendLifecycle {
         var scanned = start
         var pagesScanned = 0
         while true {
-            let page = try await scanner.scanWalletProjectionPage(keys: keys, from: scanned, refreshingSpentNotes: pagesScanned == 0)
+            let page = try await scanner.scanWalletProjectionPage(keys: keys, from: scanned)
             let saved = try await projections.save(page.projection, expectedRevision: revision)
             pagesScanned += 1
             if let progress, let latestHeight {
@@ -179,26 +188,43 @@ public struct ClairveilSpendLifecycle {
         }
     }
 
-    @discardableResult
-    public func reconcile(_ notes: [FoundNote], lookup: some PrivacyTransactionLookup) async throws -> [String: ReconcileResult] {
+    public func reconcile(_ notes: [FoundNote], lookup: some PrivacyTransactionLookup) async throws -> ReconcileReport {
         let now = clock()
         let ledger = try await store.read()
         let notesByID = Dictionary(notes.map { ($0.reservationNoteID, $0) }, uniquingKeysWith: { $1 })
         var results: [String: ReconcileResult] = [:]
+        var failures: [String: any Error] = [:]
         for reservation in ledger.reservations.values.sorted(by: { $0.reservationID < $1.reservationID }) where reservation.ownerKeyID == ownerKeyID {
-            switch reservation.status {
-            case .proving:
-                try await replanAbandoned(reservation, now: now)
-            case .proofReady, .submitted, .unknown:
-                guard let note = notesByID[reservation.noteID] else { continue }
-                let expected = reservation.operationID.flatMap { ledger.operations[$0]?.expected }
-                results[reservation.reservationID] = try await reconcileSpend(
-                    reservation, nullifier: note.nullifier, expected: expected, lookup: lookup, now: now)
-            default:
-                continue
+            try Task.checkCancellation()
+            do {
+                results[reservation.reservationID] = try await reconcile(reservation, in: ledger, notesByID: notesByID, lookup: lookup, now: now)
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch {
+                failures[reservation.reservationID] = error
             }
         }
-        return results
+        return ReconcileReport(results: results, failures: failures)
+    }
+
+    private func reconcile(_ reservation: NoteReservation, in ledger: ReservationLedger, notesByID: [String: FoundNote],
+                           lookup: some PrivacyTransactionLookup, now: Date) async throws -> ReconcileResult? {
+        switch reservation.status {
+        case .reserved:
+            try await releaseExpired(reservation, now: now)
+            return nil
+        case .proving:
+            try await replanAbandoned(reservation, now: now)
+            return nil
+        case .manualReview where reservation.tx.isEmpty:
+            return nil
+        case .proofReady, .submitted, .unknown, .manualReview:
+            guard let note = notesByID[reservation.noteID] else { return nil }
+            let expected = reservation.operationID.flatMap { ledger.operations[$0]?.expected }
+            return try await reconcileSpend(reservation, nullifier: note.nullifier, expected: expected, lookup: lookup, now: now)
+        default:
+            return nil
+        }
     }
 
     private func beginProving(_ spend: ReservedSpend) async throws -> ProvingSpend {
@@ -214,7 +240,7 @@ public struct ClairveilSpendLifecycle {
             try await store.update { ledger in
                 let now = clock()
                 for lease in spend.leases {
-                    try ledger.transition(lease.reservationID, from: .proving, to: .replanRequired, leaseToken: lease.leaseToken, now: now, chainTime: nil)
+                    try ledger.replan(lease.reservationID, from: .proving, leaseToken: lease.leaseToken, now: now, chainTime: nil)
                 }
             }
             throw error
@@ -260,12 +286,16 @@ public struct ClairveilSpendLifecycle {
         if let handoff = reservation.handoffExpiresAt {
             let chainTime = try await context.queries.latestBlockTime()
             guard chainTime >= handoff else { return nil }
-            let spent = try await nullifierSpent(nullifier)
-            try await store.update { ledger in
-                _ = try ledger.transition(reservation.reservationID, from: .proofReady, to: spent ? .confirmedSpent : .replanRequired,
-                                          leaseToken: nil, now: now, chainTime: chainTime)
+            guard try await nullifierSpent(nullifier) else {
+                try await store.update { ledger in
+                    _ = try ledger.replan(reservation.reservationID, from: .proofReady, leaseToken: nil, now: now, chainTime: chainTime)
+                }
+                return nil
             }
-            return nil
+            let unseen = ObservedTransaction(tx: reservation.tx, outcome: .notFound, output: .unobserved)
+            return try await store.update {
+                try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: unseen, nullifierSpent: true), now: now, chainTime: chainTime)
+            }
         }
         try await replanAbandoned(reservation, now: now)
         return nil
@@ -273,7 +303,7 @@ public struct ClairveilSpendLifecycle {
 
     private func reconcileBroadcast(_ reservation: NoteReservation, nullifier: String, expected: OperationOutputEvidence?,
                                     lookup: some PrivacyTransactionLookup, now: Date) async throws -> ReconcileResult? {
-        guard reservation.status == .submitted || reservation.status == .unknown else { return nil }
+        guard [.submitted, .unknown, .manualReview].contains(reservation.status) else { return nil }
         guard let txHash = reservation.tx.txHash else {
             throw reservationFailure(ClairveilErrorCode.invalidReservation, "broadcast reservation \(reservation.reservationID) has no tx_hash")
         }
@@ -283,15 +313,16 @@ public struct ClairveilSpendLifecycle {
         let observed = try await observedTransaction(txHash: txHash, expected: expected, lookup: lookup)
         if let handoff = reservation.handoffExpiresAt, let chainTime, chainTime < handoff, observed.outcome != .succeeded { return nil }
         if observed.outcome == .pending && !spent { return nil }
+        if observed.outcome == .notFound, spent, let expiresAt = reservation.broadcastExpiresAt, let chainTime, chainTime < expiresAt { return nil }
         let result = try await store.update {
             try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: observed, nullifierSpent: spent), now: now, chainTime: chainTime)
         }
         guard result.reservationStatus == .unknown, let expiresAt = reservation.broadcastExpiresAt, let chainTime,
               chainTime >= expiresAt else { return result }
         let replanned = try await store.update {
-            try $0.transition(reservation.reservationID, from: .unknown, to: .replanRequired, leaseToken: nil, now: now, chainTime: chainTime)
+            try $0.replan(reservation.reservationID, from: .unknown, leaseToken: nil, now: now, chainTime: chainTime)
         }
-        return ReconcileResult(reservationStatus: replanned.status, operationStatus: result.operationStatus,
+        return ReconcileResult(reservationStatus: replanned.reservation.status, operationStatus: replanned.operation,
                                requiresReview: result.requiresReview, reason: expiredBroadcastReason)
     }
 
@@ -309,6 +340,14 @@ public struct ClairveilSpendLifecycle {
         }
     }
 
+    private func releaseExpired(_ reservation: NoteReservation, now: Date) async throws {
+        guard let audit = reservation.audit, unixSeconds(now) >= audit.expiresAtUnix else { return }
+        try await store.update { ledger in
+            guard try ledger.existingReservation(reservation.reservationID).status == .reserved else { return }
+            try ledger.release(reservation.reservationID, now: now)
+        }
+    }
+
     private func replanAbandoned(_ reservation: NoteReservation, now: Date) async throws {
         guard !reservation.holdsLiveLease(at: now) else { return }
         try await store.update { ledger in
@@ -316,7 +355,7 @@ public struct ClairveilSpendLifecycle {
             guard current.status == reservation.status, !current.holdsLiveLease(at: now) else { return }
             let lease = try ledger.acquireLease(current.reservationID, owner: leasePolicy.owner, ttl: leasePolicy.ttl,
                                                 requiredStatus: current.status, now: now)
-            try ledger.transition(current.reservationID, from: current.status, to: .replanRequired, leaseToken: lease.token, now: now, chainTime: nil)
+            try ledger.replan(current.reservationID, from: current.status, leaseToken: lease.token, now: now, chainTime: nil)
         }
     }
 

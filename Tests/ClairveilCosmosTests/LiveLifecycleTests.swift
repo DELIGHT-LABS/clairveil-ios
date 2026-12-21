@@ -178,7 +178,7 @@ private struct LiveWallet {
     }
 
     func sync(_ chain: LiveChain) async throws -> [FoundNote] {
-        try chain.notes(try await lifecycle.syncProjection(projections, scanner: chain.rest, lookup: chain.lookup))
+        try chain.notes(try await lifecycle.syncProjection(projections, scanner: chain.rest, lookup: chain.lookup).projection)
     }
 }
 

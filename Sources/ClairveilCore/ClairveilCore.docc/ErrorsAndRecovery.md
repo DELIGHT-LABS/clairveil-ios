@@ -21,7 +21,7 @@ The service did not answer, was busy or has no active audit key, or the system r
 
 ## Reconcile
 
-A broadcast whose outcome is not known yet. Do not submit again: run ``ClairveilSpendLifecycle/reconcile(_:lookup:)``, which settles it from the chain. ``ClairveilErrorCode/transactionRejected`` from the node and ``ClairveilErrorCode/invalidSubmission`` after the broadcast are settled the same way, because one node's answer does not prove the chain will never include the transaction. A reconcile result that requires review means the chain shows a spent note without the evidence the spend expected; show it to the user instead of reusing the note.
+A broadcast whose outcome is not known yet. Do not submit again: run ``ClairveilSpendLifecycle/reconcile(_:lookup:)``, which settles it from the chain. ``ClairveilErrorCode/transactionRejected`` from the node and ``ClairveilErrorCode/invalidSubmission`` after the broadcast are settled the same way, because one node's answer does not prove the chain will never include the transaction. A reconcile result that requires review means the chain shows a spent note without the evidence the spend expected; show it to the user instead of reusing the note. A reservation that fails to reconcile keeps its state and reports its error in ``ReconcileReport/failures``; reconcile again later.
 
 ## Reservation conflicts
 
@@ -45,4 +45,6 @@ These come from inputs, configuration or artifacts and recur until you change th
 
 ## Storage
 
-``ClairveilErrorCode/storeUnreadable`` and ``ClairveilErrorCode/storeWriteFailed``: the directory you supplied cannot be read or written, or a file is not a store of this version. The SDK neither deletes nor replaces a reservation store it cannot read, because its reservations may guard spends still in flight.
+``ClairveilErrorCode/storeUnreadable`` and ``ClairveilErrorCode/storeWriteFailed``: the directory you supplied cannot be read or written, for example while file protection keeps it locked; try again once it can be.
+
+``ClairveilErrorCode/storeCorrupt``: a file does not decode as a store of this version. ``ClairveilSpendLifecycle/syncProjection(_:scanner:lookup:progress:)`` throws it for a corrupt wallet projection; ``ClairveilSpendLifecycle/rescanProjection(_:scanner:lookup:progress:)`` discards that projection and rebuilds it from the chain. The SDK never deletes nor replaces a reservation store, corrupt or unreadable, because its reservations may guard spends still in flight.

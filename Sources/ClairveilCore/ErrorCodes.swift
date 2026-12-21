@@ -40,6 +40,7 @@ public struct ClairveilErrorCode: RawRepresentable, Hashable, Sendable, CustomSt
     public static let reservationLeaseMismatch = ClairveilErrorCode(rawValue: "reservation lease token mismatch")
     public static let manualReviewRequired = ClairveilErrorCode(rawValue: "manual review required")
     public static let storeUnreadable = ClairveilErrorCode(rawValue: "STORE_UNREADABLE")
+    public static let storeCorrupt = ClairveilErrorCode(rawValue: "STORE_CORRUPT")
     public static let storeWriteFailed = ClairveilErrorCode(rawValue: "STORE_WRITE_FAILED")
     public static let projectionRevisionConflict = ClairveilErrorCode(rawValue: "PROJECTION_REVISION_CONFLICT")
     public static let invalidSubmission = ClairveilErrorCode(rawValue: "INVALID_SUBMISSION")

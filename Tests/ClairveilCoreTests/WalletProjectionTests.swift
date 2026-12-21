@@ -5,6 +5,12 @@ import XCTest
 
 final class WalletProjectionTests: XCTestCase {
     private func rest(pages: [String: Data], latestBlockTime: String = ScanLedger.blockTime) throws -> (rest: ClairveilPrivacyREST, keys: ClairveilKeySet) {
+        let scan = try scan(pages: pages, latestBlockTime: latestBlockTime)
+        return (scan.rest, scan.keys)
+    }
+
+    private func scan(pages: [String: Data], latestBlockTime: String = ScanLedger.blockTime) throws
+        -> (rest: ClairveilPrivacyREST, keys: ClairveilKeySet, ledger: ScanLedger) {
         let reference = try rawFixture("ClairveilV061/reference.json")
         let assetID = try XCTUnwrap(BigInt(try XCTUnwrap(reference["asset_id_hex"] as? String), radix: 16))
         let denom = try XCTUnwrap(reference["denom"] as? String)
@@ -12,13 +18,13 @@ final class WalletProjectionTests: XCTestCase {
         let ledger = ScanLedger(pagesByCursor: pages, assets: ["/clairveil/privacy/v1/assets/by_id/\(canonicalFieldHex(assetID))": asset],
                                 latestBlockTime: latestBlockTime)
         let rootSeed = [UInt8](bytesFromHex(try XCTUnwrap(reference["root_seed_hex"] as? String)))
-        return (ClairveilPrivacyREST(restBaseURL: StubChain.restURL, transport: ledger), deriveKeySet(rootSeed))
+        return (ClairveilPrivacyREST(restBaseURL: StubChain.restURL, transport: ledger), deriveKeySet(rootSeed), ledger)
     }
 
     func testScanStoresTheFullCursorWithTheNotes() async throws {
         let (rest, keys) = try rest(pages: [ScanLedger.genesisKey: try ScanLedger.page("batch")])
 
-        let page = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis, refreshingSpentNotes: true)
+        let page = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis)
         let projection = page.projection
 
         XCTAssertFalse(page.hasMore)
@@ -55,11 +61,11 @@ final class WalletProjectionTests: XCTestCase {
 
     func testScanResumesFromThePersistedCursor() async throws {
         let persisted = try JSONDecoder().decode(WalletProjection.self, from: Data("""
-        {"version":3,"last_height":10,"last_sequence":1,"scan_validation":{"batch_self_view_by_event":{}},"notes":[]}
+        {"version":3,"last_height":10,"last_sequence":1,"scan_validation":{"batch_self_view_by_event":{},"remaining_outputs":1},"notes":[]}
         """.utf8))
         let (rest, keys) = try rest(pages: ["10/1/0": try ScanLedger.page("transfer_second_page")])
 
-        let projection = try await rest.scanWalletProjectionPage(keys: keys, from: persisted, refreshingSpentNotes: true).projection
+        let projection = try await rest.scanWalletProjectionPage(keys: keys, from: persisted).projection
 
         XCTAssertEqual(projection.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 1))
     }
@@ -67,8 +73,8 @@ final class WalletProjectionTests: XCTestCase {
     func testEachPageContinuesFromThePreviousPagesProjection() async throws {
         let (rest, keys) = try rest(pages: [ScanLedger.genesisKey: try ScanLedger.page("transfer_first_page"), "10/1/0": try ScanLedger.page("transfer_second_page")])
 
-        let first = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis, refreshingSpentNotes: true)
-        let second = try await rest.scanWalletProjectionPage(keys: keys, from: first.projection, refreshingSpentNotes: false)
+        let first = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis)
+        let second = try await rest.scanWalletProjectionPage(keys: keys, from: first.projection)
 
         XCTAssertTrue(first.hasMore)
         XCTAssertEqual(first.projection.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 0))
@@ -76,6 +82,22 @@ final class WalletProjectionTests: XCTestCase {
         XCTAssertEqual(second.projection.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 1))
         let found = try await rest.scanFoundNotes(keys: keys)
         XCTAssertEqual(found.map(\.nullifier), try second.projection.notes.map { try deserializeFoundNote($0).nullifier })
+    }
+
+    func testNotesSpentWhileLaterPagesAreScannedEndUpSpent() async throws {
+        let (rest, keys, ledger) = try scan(pages: [ScanLedger.genesisKey: try ScanLedger.page("transfer_first_page"),
+                                                    "10/1/0": try ScanLedger.page("transfer_second_page")])
+        let first = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis)
+        XCTAssertTrue(first.hasMore)
+        let discovered = try first.projection.notes.map(deserializeFoundNote)
+        XCTAssertFalse(discovered.isEmpty)
+        XCTAssertTrue(discovered.allSatisfy { !$0.isSpent })
+
+        ledger.spendEveryNote()
+        let last = try await rest.scanWalletProjectionPage(keys: keys, from: first.projection)
+
+        XCTAssertFalse(last.hasMore)
+        XCTAssertTrue(try last.projection.notes.map(deserializeFoundNote).allSatisfy(\.isSpent))
     }
 
     func testAPersistedProjectionHoldsTheNextPageToItsBatchSelfViewChoice() async throws {
@@ -91,11 +113,11 @@ final class WalletProjectionTests: XCTestCase {
         second["outputs"] = Array(rows.dropFirst())
         let (rest, keys) = try rest(pages: [ScanLedger.genesisKey: try JSONSerialization.data(withJSONObject: first),
                                             "10/1/0": try JSONSerialization.data(withJSONObject: second)])
-        let firstPage = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis, refreshingSpentNotes: true)
+        let firstPage = try await rest.scanWalletProjectionPage(keys: keys, from: .genesis)
         let persisted = try JSONDecoder().decode(WalletProjection.self, from: try JSONEncoder().encode(firstPage.projection))
 
         do {
-            _ = try await rest.scanWalletProjectionPage(keys: keys, from: persisted, refreshingSpentNotes: false)
+            _ = try await rest.scanWalletProjectionPage(keys: keys, from: persisted)
             XCTFail("the page after a persisted projection dropped the batch self-view choice")
         } catch {
             assertClairveilFailure(error, .malformedResponse, "privacy_scan response rejected: batch self-view disclosure is not all-or-none")
@@ -127,12 +149,12 @@ final class WalletProjectionTests: XCTestCase {
         }
     }
 
-    func testAnotherWalletVersionIsUnreadable() async throws {
+    func testAnotherWalletVersionIsCorrupt() async throws {
         for version in [walletProjectionVersion - 1, walletProjectionVersion + 1] {
             let other = Data("""
-            {"version":\(version),"last_height":10,"scan_validation":{"batch_self_view_by_event":{}},"notes":[]}
+            {"version":\(version),"last_height":10,"scan_validation":{"batch_self_view_by_event":{},"remaining_outputs":0},"notes":[]}
             """.utf8)
-            await assertClairveilError(ClairveilErrorCode.storeUnreadable, "unsupported local wallet version \(version)") {
+            await assertClairveilError(ClairveilErrorCode.storeCorrupt, "unsupported local wallet version \(version)") {
                 try JSONDecoder().decode(WalletProjection.self, from: other)
             }
         }
