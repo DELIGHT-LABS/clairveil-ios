@@ -203,11 +203,34 @@ final class AuditMessageBuildTests: XCTestCase {
     private static let malformedHex = "zz"
 
     func testAMalformedDisclosureTargetIsNamedInTheError() async throws {
-        let disclosure = AuditTransferDisclosure(
+        let disclosure = try AuditTransferDisclosure(
             policy: transferPrivacyPolicyDiscloseAmount, mode: userDisclosureModeValueRecipientEncrypted, targetPubKeyHex: Self.malformedHex)
         await assertClairveilError(.invalidHex, "disclosure target pubkey is not valid hex") {
             try await self.transfer(disclosure, transport: EchoProofTransport(proof: try self.canonicalProof()))
         }
+    }
+
+    func testADisclosureFollowsTheGoPolicyAndModeRules() throws {
+        let target = deriveKeySet(disclosureTargetSeed).disclosure.pubKeyHex
+        let disclosed = transferPrivacyPolicyDiscloseAmount
+        let invalid: [(policy: Int, mode: Int, target: String)] = [
+            (transferPrivacyPolicyAllPrivate, userDisclosureModeValuePublic, ""),
+            (transferPrivacyPolicyAllPrivate, userDisclosureModeValueNone, target),
+            (disclosed, userDisclosureModeValueNone, ""),
+            (disclosed, userDisclosureModeValuePublic, target),
+            (disclosed, userDisclosureModeValueRecipientEncrypted, ""),
+            (disclosed, userDisclosureModeValueRecipientEncrypted + 1, target),
+            (disclosed, userDisclosureModeValueNone - 1, ""),
+            (transferPrivacyPolicyAllPrivate - 1, userDisclosureModeValueNone, ""),
+        ]
+        for entry in invalid {
+            XCTAssertThrowsError(try AuditTransferDisclosure(policy: entry.policy, mode: entry.mode, targetPubKeyHex: entry.target), "\(entry)") {
+                XCTAssertEqual(($0 as? ClairveilError)?.code, .invalidArgument)
+            }
+        }
+        XCTAssertNoThrow(try AuditTransferDisclosure(policy: transferPrivacyPolicyAllPrivate, mode: userDisclosureModeValueNone, targetPubKeyHex: ""))
+        XCTAssertNoThrow(try AuditTransferDisclosure(policy: disclosed, mode: userDisclosureModeValuePublic, targetPubKeyHex: ""))
+        XCTAssertNoThrow(try AuditTransferDisclosure(policy: disclosed, mode: userDisclosureModeValueRecipientEncrypted, targetPubKeyHex: target))
     }
 
     func testTransferSignsOnceOverTheFinishedEffect() async throws {
@@ -238,7 +261,7 @@ final class AuditMessageBuildTests: XCTestCase {
 
     func testTransferDisclosureBlindingsAreFreshAndIndependent() async throws {
         let target = deriveKeySet(disclosureTargetSeed)
-        let disclosure = AuditTransferDisclosure(
+        let disclosure = try AuditTransferDisclosure(
             policy: transferPrivacyPolicyDiscloseAmount, mode: userDisclosureModeValueRecipientEncrypted, targetPubKeyHex: target.disclosure.pubKeyHex)
         var seen: [BigInt] = []
         for _ in 0..<freshnessRounds {

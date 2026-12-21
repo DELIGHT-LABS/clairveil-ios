@@ -43,7 +43,7 @@ final class PrivacyEventV2Tests: XCTestCase {
         let found = try XCTUnwrap(event)
         XCTAssertEqual(found, output.disclosureEvent)
         let report = try decodeUserDisclosureFromEvent(found, StubChain.keys.disclosure)
-        XCTAssertTrue(report.verified)
+        XCTAssertTrue(report.onChainDigestUsed)
     }
 
     func testATransactionHashIsDecodedAsStrictHexLikeGo() throws {
@@ -56,6 +56,12 @@ final class PrivacyEventV2Tests: XCTestCase {
             XCTAssertThrowsError(try Hex.decode(malformed, label: "transaction hash"), malformed) {
                 assertClairveilFailure($0, .invalidHex, "transaction hash is not valid hex")
             }
+        }
+    }
+
+    func testAnEmptyHexStringIsRejectedInsteadOfDecodingToNoBytes() {
+        XCTAssertThrowsError(try Hex.decode("", label: "value")) {
+            assertClairveilFailure($0, .invalidHex, "value is not valid hex")
         }
     }
 

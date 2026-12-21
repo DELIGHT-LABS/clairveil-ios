@@ -265,10 +265,10 @@ final class LiveLifecycleTests: XCTestCase {
         let payments = [
             BatchPayment(recipient: wallet.address, amount: Self.relayAmount, disclosure: .allPrivate),
             BatchPayment(recipient: try shieldedAddress(keys: publicRecipient), amount: Self.publicPaymentAmount,
-                         disclosure: AuditTransferDisclosure(policy: transferPrivacyPolicyDiscloseAmount, mode: userDisclosureModeValuePublic,
+                         disclosure: try AuditTransferDisclosure(policy: transferPrivacyPolicyDiscloseAmount, mode: userDisclosureModeValuePublic,
                                                              targetPubKeyHex: "")),
             BatchPayment(recipient: try shieldedAddress(keys: encryptedRecipient), amount: Self.encryptedPaymentAmount,
-                         disclosure: AuditTransferDisclosure(policy: transferPrivacyPolicyDiscloseAmount | transferPrivacyPolicyDiscloseTo,
+                         disclosure: try AuditTransferDisclosure(policy: transferPrivacyPolicyDiscloseAmount | transferPrivacyPolicyDiscloseTo,
                                                              mode: userDisclosureModeValueRecipientEncrypted,
                                                              targetPubKeyHex: encryptedRecipient.disclosure.pubKeyHex)),
         ]

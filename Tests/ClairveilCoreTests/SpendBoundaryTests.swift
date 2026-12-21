@@ -68,6 +68,45 @@ final class SpendBoundaryTests: XCTestCase {
         XCTAssertEqual(try batchInputAmounts([maxNoteAmount - 1, 5, 1], paying: maxNoteAmount), [maxNoteAmount - 1, 1])
     }
 
+    private func fullBatchInputAmounts(_ amounts: [BigInt], payingEach amount: BigInt = 1) throws -> [BigInt] {
+        let notes = try amounts.enumerated().map { try StubChain.found(amount: $0.element, randomness: BigInt(23 + $0.offset)) }
+        let payments = try (0..<AuditKind.batch16x32.outputCapacity).flatMap { _ in try pay(amount) }
+        return try StubChain.preparer(try StubLedger()).context.planBatchTransfer(payments: payments, notes: notes).inputs.map(\.note.amount)
+    }
+
+    func testABatchThatUsesEveryOutputPrefersNotesMatchingTheTotal() throws {
+        XCTAssertEqual(try fullBatchInputAmounts([33, 32]), [32])
+        XCTAssertEqual(try fullBatchInputAmounts([33, 20, 12]), [20, 12])
+        XCTAssertEqual(try fullBatchInputAmounts([31, 31, 20, 9, 5, 3]), [20, 9, 3])
+        let twos = [BigInt](repeating: 2, count: AuditKind.batch16x32.inputCapacity)
+        XCTAssertEqual(try fullBatchInputAmounts([33] + twos), twos)
+    }
+
+    func testABatchThatUsesEveryOutputIsRefusedWithoutAnExactMatch() throws {
+        let capacity = AuditKind.batch16x32.outputCapacity
+        let ones = [BigInt](repeating: 1, count: capacity)
+        let wallets: [[BigInt]] = [[33], [33, 31], [33] + ones]
+        for amounts in wallets {
+            XCTAssertThrowsError(try fullBatchInputAmounts(amounts)) {
+                XCTAssertTrue("\($0)".contains("change requires payment count <= \(capacity - 1)"), "\($0)")
+            }
+        }
+    }
+
+    func testABatchOfZeroPaymentsIsRefused() throws {
+        XCTAssertThrowsError(try fullBatchInputAmounts([33], payingEach: 0)) {
+            XCTAssertTrue("\($0)".contains("amount must be positive"), "\($0)")
+        }
+    }
+
+    func testTheExactMatchSearchEndsForAWalletWithoutAMatch() throws {
+        let notes = try (0..<200).map { (index: Int) throws -> FoundNote in
+            let evenAmount: Int = 1_000_000 + 2 * index * index
+            return try StubChain.found(amount: BigInt(evenAmount), randomness: BigInt(23 + index))
+        }
+        XCTAssertNil(exactBatchInputs(notes.reversed(), total: 12_000_001))
+    }
+
     func testABatchBeyondTheInputCapRequiresPreparation() throws {
         let capacity = AuditKind.batch16x32.inputCapacity
         let ones = Array(repeating: BigInt(1), count: capacity + 1)

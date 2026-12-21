@@ -62,17 +62,41 @@ struct AuditProving {
 
 public struct AuditTransferDisclosure {
     public static let allPrivate = AuditTransferDisclosure(
-        policy: transferPrivacyPolicyAllPrivate, mode: userDisclosureModeValueNone, targetPubKeyHex: "")
+        validPolicy: transferPrivacyPolicyAllPrivate, mode: userDisclosureModeValueNone, targetPubKeyHex: "")
 
     let policy: Int
     let mode: Int
     let targetPubKeyHex: String
 
-    public init(policy: Int, mode: Int, targetPubKeyHex: String) {
+    public init(policy: Int, mode: Int, targetPubKeyHex: String) throws {
+        guard (transferPrivacyPolicyAllPrivate...transferPrivacyPolicyDiscloseAmountToFrom).contains(policy) else {
+            throw disclosureError("privacy policy \(policy) is outside the canonical range")
+        }
+        if policy == transferPrivacyPolicyAllPrivate {
+            guard mode == userDisclosureModeValueNone else { throw disclosureError("an all-private transfer must use disclosure mode none") }
+            guard targetPubKeyHex.isEmpty else { throw disclosureError("an all-private transfer must not set a disclosure pubkey") }
+        } else {
+            switch mode {
+            case userDisclosureModeValuePublic:
+                guard targetPubKeyHex.isEmpty else { throw disclosureError("a public disclosure must not set a disclosure pubkey") }
+            case userDisclosureModeValueRecipientEncrypted:
+                guard !targetPubKeyHex.isEmpty else { throw disclosureError("a recipient-encrypted disclosure requires a disclosure pubkey") }
+            default:
+                throw disclosureError("disclosure mode \(mode) is not valid with privacy policy \(policy)")
+            }
+        }
+        self.init(validPolicy: policy, mode: mode, targetPubKeyHex: targetPubKeyHex)
+    }
+
+    private init(validPolicy policy: Int, mode: Int, targetPubKeyHex: String) {
         self.policy = policy
         self.mode = mode
         self.targetPubKeyHex = targetPubKeyHex
     }
+}
+
+private func disclosureError(_ message: String) -> ClairveilError {
+    ClairveilError(code: ClairveilErrorCode.invalidArgument, message: message)
 }
 
 func transferDisclosureBlindings(recipientRandomness: BigInt, policy: Int) throws -> (user: BigInt, full: BigInt) {

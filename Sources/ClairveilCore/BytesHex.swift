@@ -4,7 +4,7 @@ import BigInt
 enum Hex {
     static func normalize(_ value: String, label: String) throws -> String {
         let s = value.lowercased()
-        guard s.count % 2 == 0, s.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
+        guard !s.isEmpty, s.count % 2 == 0, s.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
             throw ClairveilError.invalidHex(label)
         }
         return s

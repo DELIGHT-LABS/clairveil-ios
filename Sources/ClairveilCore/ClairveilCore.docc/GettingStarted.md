@@ -33,7 +33,9 @@ The context plans which notes a spend uses: ``PrivacyChainContext/planTransferSt
 
 A transfer needs two input notes and a withdrawal one note of the exact amount. When the wallet's notes do not fit, the spend first needs preparation steps: a merge of two notes, a zero-value helper deposit, or a transfer to yourself that creates the exact note. ``planTransferRoute(notes:amount:denom:)`` and ``planWithdrawRoute(notes:amount:denom:)`` return every step up front, so your app can ask the user to approve each transaction before any runs. The route is a preview: plan each step again from freshly scanned notes when it runs. A transfer or withdrawal step that needs the helper deposit throws ``ClairveilErrorCode/zeroDummyRequired``; ``ClairveilSpendLifecycle/prepareZeroDummyDeposit(prover:)`` prepares it.
 
-``BatchPayment`` pays up to 32 recipients in one transaction from up to 16 input notes. Each payment carries its own ``AuditTransferDisclosure``.
+``BatchPayment`` pays up to 32 recipients in one transaction from up to 16 input notes. Change takes one of the transaction's 32 outputs, so 32 payments need notes that match the total exactly. The search for them is bounded; when it finds none, split the payments into two transactions.
+
+Each transfer and batch payment carries its own ``AuditTransferDisclosure``. ``AuditTransferDisclosure/init(policy:mode:targetPubKeyHex:)`` throws ``ClairveilErrorCode/invalidArgument`` for a policy outside the canonical range, or a mode and target the policy does not allow: an all-private transfer uses mode none without a target, and a disclosed one uses public mode without a target or recipient-encrypted mode with one.
 
 ## Prove and submit
 
@@ -49,6 +51,6 @@ A relayer passes a relayed withdrawal payload to ``decodeAuditRelayWithdrawPaylo
 
 Every transfer and batch payment the SDK builds carries an audit disclosure and a self-view disclosure for the sender's disclosure key, and a user disclosure in public or recipient-encrypted mode when its ``AuditTransferDisclosure`` asks for one. ``ClairveilPrivacyREST/findPrivacyEventV2(txHash:height:outputIndex:)`` returns an output's ``PrivacyEvent``; ``PrivacyEvent/hasSelfViewDisclosure`` is `false` for a transfer built without a self-view disclosure.
 
-``decodeUserDisclosureFromEvent(_:_:)``, ``decodeSelfViewDisclosureFromEvent(_:_:)`` and ``publicPayloadReport(_:_:)`` return a ``DisclosureReport``. A disclosure whose digest differs from the one on chain throws ``ClairveilErrorCode/invalidArgument``; ``DisclosureReport/onChainDigestUsed`` states whether a digest on chain was compared. ``DisclosureReport/amount``, ``DisclosureReport/from`` and ``DisclosureReport/to`` are `nil` when the user disclosure's policy hides them.
+``decodeUserDisclosureFromEvent(_:_:)``, ``decodeSelfViewDisclosureFromEvent(_:_:)`` and ``publicPayloadReport(_:_:)`` return a ``DisclosureReport``. A disclosure whose digest differs from the one on chain throws ``ClairveilErrorCode/invalidArgument``; ``DisclosureReport/onChainDigestUsed`` states whether a digest on chain was compared. When it is `false`, nothing vouches for the plaintext beyond its own digest. ``DisclosureReport/amount``, ``DisclosureReport/from`` and ``DisclosureReport/to`` are `nil` when the user disclosure's policy hides them.
 
 To prove a transfer to someone else, the sender reveals its self-view plaintext with ``revealSelfViewDisclosureHex(event:disclosureKey:)``, and the other party checks it against the event with ``verifySelfViewDisclosureAttestation(event:plaintextHex:)``.

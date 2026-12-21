@@ -1,18 +1,9 @@
-import BigInt
 import Foundation
 import XCTest
 @testable import ClairveilCore
 
 private let contractName = "privacy_disclosure_blinding_v1_contract.json"
 private let outOfRangePolicy = transferPrivacyPolicyDiscloseAmountToFrom + 1
-private let auditEpoch: UInt64 = 1
-private let auditByte: UInt8 = 0x5a
-private let transferAmount = BigInt(3)
-private let inputAmount = BigInt(5)
-private let inputRandomness: [BigInt] = [23, 24]
-private let recipientSeed = [UInt8](repeating: 2, count: 32)
-private let expirySeconds: Int64 = 600
-private let accountAddressLength = 20
 
 private struct DisclosureBlindingContract: Decodable {
     struct Vector: Decodable {
@@ -26,17 +17,6 @@ private struct DisclosureBlindingContract: Decodable {
     }
     let errorCodes: [String]
     let vectors: [Vector]
-}
-
-private final class CountingProofTransport: AuditFieldProofTransport {
-    private(set) var exchanges = 0
-
-    func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {}
-
-    func exchange(_ request: Data, deadline: Date) async throws -> Data {
-        exchanges += 1
-        throw URLError(.unsupportedURL)
-    }
 }
 
 final class DisclosureBlindingContractTests: XCTestCase {
@@ -98,29 +78,9 @@ final class DisclosureBlindingContractTests: XCTestCase {
         }
     }
 
-    func testTransferRejectsAnInvalidPolicyBeforeSigningOrProving() async throws {
-        let transport = CountingProofTransport()
-        let keys = StubChain.keys
-        let notes = try inputRandomness.map { try noteFromKeys(keys: keys, amount: inputAmount, assetDenom: StubChain.denom, randomness: $0, memo: "") }
-        let spent = try notes.map(auditSpentNote)
-        let auditBytes = [UInt8](repeating: auditByte, count: AuditFieldParameters.fieldSize)
-        let proving = AuditProving.unchanging(
-            snapshot: AuditSnapshot(
-                network: auditBytes, epoch: auditEpoch, key: AuditKey(point: keys.view.pubKey),
-                artifactHash: StubChain.artifactHash, circuitIdentity: auditBytes),
-            prover: AuditFieldProver(transport: transport, verifier: RejectingProofVerifier()),
-            expiresAtUnix: Int64(Date().timeIntervalSince1970) + expirySeconds)
-
-        do {
-            _ = try await buildAuditTransferMessage(
-                creator: try Bech32.encode(hrp: StubChain.accountPrefix, data8: [UInt8](repeating: auditByte, count: accountAddressLength)), inputs: spent,
-                recipient: try shieldedAddress(keys: deriveKeySet(recipientSeed)),
-                amount: transferAmount, asset: try StubChain.asset(), keys: keys,
-                disclosure: AuditTransferDisclosure(policy: outOfRangePolicy, mode: userDisclosureModeValuePublic, targetPubKeyHex: ""), proving: proving)
-            XCTFail("expected \(ClairveilErrorCode.disclosureBlindingInvalidPolicy)")
-        } catch let error as ClairveilError {
-            XCTAssertEqual(error.code, ClairveilErrorCode.disclosureBlindingInvalidPolicy)
+    func testADisclosureRejectsAPolicyOutsideTheCanonicalRange() {
+        XCTAssertThrowsError(try AuditTransferDisclosure(policy: outOfRangePolicy, mode: userDisclosureModeValuePublic, targetPubKeyHex: "")) {
+            XCTAssertEqual(($0 as? ClairveilError)?.code, .invalidArgument)
         }
-        XCTAssertEqual(transport.exchanges, 0)
     }
 }

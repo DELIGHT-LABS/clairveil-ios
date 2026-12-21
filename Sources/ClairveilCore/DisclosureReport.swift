@@ -14,7 +14,6 @@ public struct DisclosureReport {
     public let commitmentHex: String
     public let digestHex: String
     public let onChainDigestUsed: Bool
-    public let verified: Bool
     public let amount: String?
     public let assetIdHex: String
     public let from: String?
@@ -74,7 +73,6 @@ private func disclosureReport(
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "on-chain disclosure digest mismatch")
         }
     }
-    let onChainDigestUsed = onChainDigest != nil
 
     let discloseAmount = plane != .user || (policy & transferPrivacyPolicyDiscloseAmount) != 0
     let discloseFrom = plane != .user || (policy & transferPrivacyPolicyDiscloseFrom) != 0
@@ -85,8 +83,7 @@ private func disclosureReport(
         outputIndex: Int(plaintext.outputIndex),
         commitmentHex: canonicalFieldHex(plaintext.commitment),
         digestHex: Hex.encode(expectedDigest),
-        onChainDigestUsed: onChainDigestUsed,
-        verified: !onChainDigestUsed || onChainDigest == expectedDigest,
+        onChainDigestUsed: onChainDigest != nil,
         amount: discloseAmount ? plaintext.amount.description : nil,
         assetIdHex: canonicalFieldHex(plaintext.assetID),
         from: discloseFrom ? try encodeShieldedAddress(Point(x: plaintext.senderSpendKeyX, y: plaintext.senderSpendKeyY), Point(x: plaintext.senderViewKeyX, y: plaintext.senderViewKeyY)) : nil,

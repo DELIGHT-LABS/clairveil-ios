@@ -60,7 +60,7 @@ struct AuditSealed {
 struct AuditEncryption {
     let envelope: [UInt8]
     let cipherRoot: AuditCipherRoot
-    let scalar: SecretScalar
+    let scalar: BigInt
     let nonce: BigInt
 }
 
@@ -69,14 +69,15 @@ func auditTranscript(kind: AuditKind, contextInputs: [BigInt], nonce: BigInt) ->
 }
 
 func encryptAudit(kind: AuditKind, contextInputs: [BigInt], inputCount: Int, outputCount: Int, key: AuditKey, plaintext: [BigInt]) throws -> AuditEncryption {
-    let scalar = try SecretScalar.random()
+    var scalar = try SecretScalar.random()
+    defer { scalar.wipe() }
     let nonceBytes = try secureRandomBytes(AuditFieldParameters.nonceSize)
     let nonce = bytesToBigIntBE(nonceBytes)
     let ephemeral = scalarMultiply(Curve.base, scalar)
     let transcript = auditTranscript(kind: kind, contextInputs: contextInputs, nonce: nonce)
     let sealed = sealAudit(kind: kind, transcript: transcript, shared: scalarMultiply(key.point, scalar), ephemeral: ephemeral, plaintext: plaintext)
     let envelope = auditEnvelope(kind: kind, inputCount: inputCount, outputCount: outputCount, nonce: nonceBytes, ephemeral: ephemeral, sealed: sealed)
-    return AuditEncryption(envelope: envelope, cipherRoot: sealed.root, scalar: scalar, nonce: nonce)
+    return AuditEncryption(envelope: envelope, cipherRoot: sealed.root, scalar: scalar.integerValue, nonce: nonce)
 }
 
 func sealAudit(kind: AuditKind, transcript: [BigInt], shared: Point, ephemeral: Point, plaintext: [BigInt]) -> AuditSealed {

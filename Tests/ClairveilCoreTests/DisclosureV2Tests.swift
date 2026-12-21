@@ -56,7 +56,6 @@ final class DisclosureV2Tests: XCTestCase {
         for name in ["public_transfer", "public_batch"] {
             let output = try XCTUnwrap(page(name).outputs.first)
             let report = try decodeUserDisclosureFromEvent(output.disclosureEvent, StubChain.keys.disclosure)
-            XCTAssertTrue(report.verified)
             XCTAssertTrue(report.onChainDigestUsed)
             XCTAssertEqual(report.policy, "amount")
             XCTAssertEqual(report.amount, "0")
@@ -68,7 +67,7 @@ final class DisclosureV2Tests: XCTestCase {
         for (policy, mode) in [(Self.everyField, Self.publicModeValue), (Self.amountOnly, Self.recipientEncryptedModeValue)] {
             let (fields, keys, amount) = try fields(policy: policy, mode: mode)
             let report = try decodeUserDisclosureFromEvent(fields.event, keys.disclosure)
-            XCTAssertTrue(report.verified)
+            XCTAssertTrue(report.onChainDigestUsed)
             XCTAssertEqual(report.amount, amount)
             XCTAssertEqual(report.from == nil, policy == Self.amountOnly)
             XCTAssertEqual(report.to == nil, policy == Self.amountOnly)
@@ -106,7 +105,6 @@ final class DisclosureV2Tests: XCTestCase {
 
         XCTAssertTrue(checked.onChainDigestUsed)
         XCTAssertFalse(unchecked.onChainDigestUsed)
-        XCTAssertTrue(unchecked.verified)
         XCTAssertEqual(unchecked.digestHex, checked.digestHex)
         XCTAssertFalse(payload.onChainDigestUsed)
         XCTAssertEqual(payload.digestHex, checked.digestHex)
@@ -119,7 +117,6 @@ final class DisclosureV2Tests: XCTestCase {
         }
         let report = try publicPayloadReport(Hex.encode(output.userDisclosurePayload), Hex.encode(output.userDisclosureDigest))
         XCTAssertTrue(report.onChainDigestUsed)
-        XCTAssertTrue(report.verified)
     }
 
     func testAPolicyOutsideTheSupportedRangeHasNoLabel() throws {
@@ -143,7 +140,6 @@ final class DisclosureV2Tests: XCTestCase {
         let plaintext = try revealSelfViewDisclosureHex(event: fields.event, disclosureKey: keys.disclosure)
         let attested = try verifySelfViewDisclosureAttestation(event: fields.event, plaintextHex: plaintext)
 
-        XCTAssertTrue(attested.verified)
         XCTAssertTrue(attested.onChainDigestUsed)
         XCTAssertEqual(attested.digestHex, own.digestHex)
         XCTAssertThrowsError(try revealSelfViewDisclosureHex(event: fields.event, disclosureKey: keys.view))

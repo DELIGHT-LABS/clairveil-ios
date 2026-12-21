@@ -97,6 +97,36 @@ private func validatePlannedPayment(_ payment: BatchPlannedPayment, index: Int) 
     }
 }
 
+private let exactBatchSearchLimit = 100_000
+
+func exactBatchInputs(_ largestFirst: [FoundNote], total: BigInt) -> [FoundNote]? {
+    guard total > 0, total <= maxNoteAmount else { return nil }
+    let notes = largestFirst.filter { $0.note.amount <= total }
+    let runningTotals = notes.reduce(into: [BigInt(0)]) { $0.append($0[$0.count - 1] + $1.note.amount) }
+    var visited = 0
+
+    func search(from start: Int, remaining: BigInt, slots: Int) -> [FoundNote]? {
+        guard remaining > 0 else { return [] }
+        for index in start..<notes.count {
+            let largestReach = runningTotals[min(index + slots, notes.count)] - runningTotals[index]
+            guard visited < exactBatchSearchLimit, largestReach >= remaining else { return nil }
+            visited += 1
+            let amount = notes[index].note.amount
+            let repeatsFailedAmount = index > start && amount == notes[index - 1].note.amount
+            guard amount <= remaining, !repeatsFailedAmount else { continue }
+            if let rest = search(from: index + 1, remaining: remaining - amount, slots: slots - 1) {
+                return [notes[index]] + rest
+            }
+        }
+        return nil
+    }
+
+    for slots in 1...AuditKind.batch16x32.inputCapacity {
+        if let exact = search(from: 0, remaining: total, slots: slots) { return exact }
+    }
+    return nil
+}
+
 func makeBatchTransferPlan(inputs: [Note], payments: [BatchPlannedPayment], ownerSpendPubKey: Point, ownerViewPubKey: Point) throws -> BatchTransferPlan {
     let batch = AuditKind.batch16x32
     guard !inputs.isEmpty else { throw batchError("input count must be in 1...\(batch.inputCapacity)") }

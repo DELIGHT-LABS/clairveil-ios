@@ -13,5 +13,7 @@ func secureRandomBytes(_ count: Int) throws -> [UInt8] {
 }
 
 func randomScalar() throws -> BigInt {
-    try SecretScalar.random().integerValue
+    var scalar = try SecretScalar.random()
+    defer { scalar.wipe() }
+    return scalar.integerValue
 }

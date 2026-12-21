@@ -25,7 +25,7 @@ final class DisclosureConformanceTests: XCTestCase {
 
         XCTAssertEqual(report.plane, .user)
         XCTAssertEqual(report.policy, vectors.disclosure.policy)
-        XCTAssertTrue(report.verified)
+        XCTAssertTrue(report.onChainDigestUsed)
         XCTAssertEqual(report.amount, vectors.note.amount)
         XCTAssertEqual(report.assetIdHex, canonicalFieldHex(computeAssetIDV1(vectors.note.denom)))
         XCTAssertEqual(report.from, vectors.sender.shieldedAddress)

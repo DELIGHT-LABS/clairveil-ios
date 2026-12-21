@@ -46,7 +46,7 @@ private func viewKey(_ note: Note) -> [BigInt] { [note.receiverViewPubKeyX, note
 private func signatureFields(_ signature: EdDSASignature) -> [BigInt] { [signature.r.x, signature.r.y, signature.s] }
 
 private func auditBinding(_ preparation: AuditPreparation) -> [BigInt] {
-    preparation.publicInputs + [preparation.encryption.scalar.integerValue, preparation.encryption.nonce]
+    preparation.publicInputs + [preparation.encryption.scalar, preparation.encryption.nonce]
 }
 
 func depositAuditWitness(_ preparation: AuditPreparation, note: Note) -> GnarkWitness {

@@ -80,7 +80,7 @@ public struct PrivacyChainContext {
             throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "batch transfer requires 1...\(batch.outputCapacity) payments")
         }
         let planned = try payments.map { try batchPlannedPayment($0) }
-        let selected = try batchInputs(notes, covering: payments.map(\.amount).reduce(BigInt(0), +))
+        let selected = try batchInputs(notes, covering: payments.map(\.amount).reduce(BigInt(0), +), leavesChangeOutput: payments.count < batch.outputCapacity)
         let owner = selected[0].note
         let plan = try makeBatchTransferPlan(
             inputs: selected.map(\.note), payments: planned,
@@ -96,7 +96,7 @@ public struct PrivacyChainContext {
         return PrivacySpendPlan(step: .transfer(recipient: recipient, amount: amount, disclosure: disclosure), inputs: inputs)
     }
 
-    private func batchInputs(_ notes: [FoundNote], covering total: BigInt) throws -> [FoundNote] {
+    private func batchInputs(_ notes: [FoundNote], covering total: BigInt, leavesChangeOutput: Bool) throws -> [FoundNote] {
         let batch = AuditKind.batch16x32
         let candidates = spendableNotes(notes, denom: asset.canonicalDenom).sorted {
             $0.note.amount != $1.note.amount ? $0.note.amount > $1.note.amount : $0.nullifier < $1.nullifier
@@ -104,6 +104,7 @@ public struct PrivacyChainContext {
         guard candidates.reduce(BigInt(0), { $0 + $1.note.amount }) >= total else {
             throw ClairveilError(code: ClairveilErrorCode.insufficientBalance, message: "insufficient shielded balance to pay \(total)")
         }
+        if !leavesChangeOutput, let exact = exactBatchInputs(candidates, total: total) { return exact }
         var selected: [FoundNote] = []
         var inputTotal = BigInt(0)
         for note in candidates where selected.count < batch.inputCapacity && inputTotal + note.note.amount <= maxNoteAmount {
