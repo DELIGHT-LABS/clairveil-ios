@@ -33,8 +33,10 @@ jobs:
       - name: Check formatting and vet
         run: |
           for module in tools/conformance native/auditfieldprover; do
-            (cd "$module" && test -z "$(gofmt -l .)" && go vet ./...)
+            (cd "$module" && test -z "$(gofmt -l .)")
           done
+          (cd tools/conformance && go vet ./...)
+          (cd native/auditfieldprover && go vet -tags=clairveil_wallet ./...)
       - name: Check fixtures against the pinned Clairveil module
         working-directory: tools/conformance
         run: go test ./...
@@ -46,7 +48,7 @@ jobs:
       - name: Prove and verify every audit circuit
         working-directory: native/auditfieldprover
         run: |
-          go test -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
+          go test -tags=clairveil_wallet -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
           if grep -- '--- SKIP' "$RUNNER_TEMP/audit-proofs.log"; then
             exit 1
           fi
@@ -95,7 +97,7 @@ jobs:
       - name: Verify the device proofs and match them against the reference prover
         working-directory: native/auditfieldprover
         run: |
-          go test -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
+          go test -tags=clairveil_wallet -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
           if grep -- '--- SKIP' "$RUNNER_TEMP/device-proofs.log"; then
             exit 1
           fi

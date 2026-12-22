@@ -15,7 +15,7 @@ export PATH="$GOBIN:$PATH"
 cd "$module_dir"
 go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 rm -rf "$output"
-gomobile bind -trimpath -ldflags "-s -w" -target ios,iossimulator -o "$output" .
+gomobile bind -tags=clairveil_wallet -trimpath -ldflags "-s -w" -target ios,iossimulator -o "$output" .
 
 for framework in "$output"/*/"$framework_name.framework"; do
   "$repo_root/tools/generate-native-notices.sh" "$framework/$notices_name"
