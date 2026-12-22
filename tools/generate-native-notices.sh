@@ -14,7 +14,7 @@ cp "$runtime_license" "$destination/GO_RUNTIME_LICENSE"
 gobind_runtime_package="golang.org/x/mobile/bind/seq"
 shopt -s nocaseglob
 cd "$repo_root/native/auditfieldprover"
-go list -mod=readonly -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}{{end}}' . "$gobind_runtime_package" | sort -u | while IFS='|' read -r module directory; do
+go list -tags=clairveil_wallet -mod=readonly -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}{{end}}' . "$gobind_runtime_package" | sort -u | while IFS='|' read -r module directory; do
   [[ -n "$directory" ]] || continue
   name="${module//\//_}"
   for license in "$directory"/LICENSE* "$directory"/LICENCE* "$directory"/COPYING* "$directory"/NOTICE* "$directory"/PATENTS*; do
