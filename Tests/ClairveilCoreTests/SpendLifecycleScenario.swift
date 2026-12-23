@@ -8,6 +8,7 @@ final class FakePrivacyChain: ClairveilPrivacyQueries {
 
     var epoch: UInt64 = 1
     var spent = false
+    var spentNullifiers: Set<String> = []
     var unanswered: Error = Unanswered()
     var answersNullifiers = true
     var events: [String: PrivacyEvent] = [:]
@@ -24,7 +25,7 @@ final class FakePrivacyChain: ClairveilPrivacyQueries {
 
     func checkNullifiers(_ nullifierHexes: [String]) async throws -> [String: Bool] {
         guard answersNullifiers else { return [:] }
-        return Dictionary(uniqueKeysWithValues: nullifierHexes.map { ($0, spent) })
+        return Dictionary(uniqueKeysWithValues: nullifierHexes.map { ($0, spent || spentNullifiers.contains($0)) })
     }
 
     func findPrivacyEventV2(txHash: String, height: Int, outputIndex: Int) async throws -> PrivacyEvent? { events[txHash] }
@@ -163,6 +164,37 @@ enum SpendLifecycleScenario {
         var (ledger, refs) = try provingLedger(for: note, expected: expected)
         try ledger.markProofReady(refs, operationUpdate: ReservationScenario.proofReadyUpdate(operationID), now: ReservationScenario.now)
         return (ledger, refs)
+    }
+
+    static let secondReservationID = "r-2"
+
+    static func twoNotes() throws -> [FoundNote] {
+        try [(BigInt(7), 1), (BigInt(8), 2)].map { amount, sequence in
+            let note = try StubChain.found(amount: amount, randomness: 11)
+            return FoundNote(note: note.note, nullifier: note.nullifier, isSpent: false, txHash: "", height: StubChain.height,
+                             globalSequence: sequence, outputIndex: 0, auditKeyID: "", auditKeyEpoch: 0)
+        }
+    }
+
+    static func twoInputProofReadyLedger(for notes: [FoundNote]) throws -> (ledger: ReservationLedger, refs: [LeasedReservation]) {
+        var ledger = ReservationLedger()
+        let ids = [reservationID, secondReservationID]
+        try ledger.reserve(try zip(ids, notes).map { id, note in
+            ReserveInput(
+                reservation: ReservationRequest(reservationID: id, noteID: note.reservationNoteID, ownerKeyID: StubChain.keys.view.pubKeyHex,
+                                                nullifierLookupKey: "lk-\(id)", nullifierLookupKeyID: noteReservationLookupKeyID,
+                                                operationID: operationID, audit: nil),
+                operation: id == reservationID ? OperationRequest(operationID: operationID, reservationID: nil, expected: try expected()) : nil)
+        }, now: ReservationScenario.now)
+        let refs = try ReservationScenario.leaseIntoProving(&ledger, ids)
+        try ledger.markProofReady(refs, operationUpdate: ReservationScenario.proofReadyUpdate(operationID), now: ReservationScenario.now)
+        return (ledger, refs)
+    }
+
+    static func twoInputAttemptedLedger(for notes: [FoundNote]) throws -> ReservationLedger {
+        var (ledger, refs) = try twoInputProofReadyLedger(for: notes)
+        try ledger.recordBroadcastAttempt(refs, tx: ReservationScenario.tx, accountSequence: sequence, expiresAt: ReservationScenario.messageExpiry, now: ReservationScenario.now)
+        return ledger
     }
 
     static func attemptedLedger(for note: FoundNote, expected: OperationOutputEvidence? = nil) throws -> ReservationLedger {

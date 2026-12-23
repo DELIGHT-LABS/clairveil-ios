@@ -5,7 +5,6 @@ let noteReservationLookupKeyID = "clairveil-note-reservation-lookup-v1"
 private let shieldedSpendLeaseOwner = "clairveil-shielded-spend"
 private let reconciledOutputIndex = 0
 private let lostBroadcastOutcome = "the broadcast outcome was lost before it was recorded"
-private let expiredBroadcastReason = "the chain no longer accepts the unseen tx"
 
 public struct ReservationLeasePolicy: Sendable {
     public static let shieldedSpend = ReservationLeasePolicy(owner: shieldedSpendLeaseOwner)
@@ -196,36 +195,37 @@ public struct ClairveilSpendLifecycle {
         let notesByID = Dictionary(notes.map { ($0.reservationNoteID, $0) }, uniquingKeysWith: { $1 })
         var results: [String: ReconcileResult] = [:]
         var failures: [String: any Error] = [:]
-        for reservation in ledger.reservations.values.sorted(by: { $0.reservationID < $1.reservationID }) where reservation.ownerKeyID == ownerKeyID {
+        for reservation in ledger.reservations.values.sorted(by: { $0.reservationID < $1.reservationID })
+        where reservation.ownerKeyID == ownerKeyID && results[reservation.reservationID] == nil {
             try Task.checkCancellation()
             do {
-                results[reservation.reservationID] = try await reconcile(reservation, in: ledger, notesByID: notesByID, lookup: lookup, now: now)
+                results.merge(try await reconcile(reservation, in: ledger, notesByID: notesByID, lookup: lookup, now: now)) { $1 }
             } catch let cancellation as CancellationError {
                 throw cancellation
             } catch {
                 failures[reservation.reservationID] = error
             }
         }
-        return ReconcileReport(results: results, failures: failures)
+        return ReconcileReport(results: results, failures: failures.filter { results[$0.key] == nil })
     }
 
     private func reconcile(_ reservation: NoteReservation, in ledger: ReservationLedger, notesByID: [String: FoundNote],
-                           lookup: some PrivacyTransactionLookup, now: Date) async throws -> ReconcileResult? {
+                           lookup: some PrivacyTransactionLookup, now: Date) async throws -> [String: ReconcileResult] {
         switch reservation.status {
         case .reserved:
             try await releaseExpired(reservation, now: now)
-            return nil
+            return [:]
         case .proving:
             try await replanAbandoned(reservation, now: now)
-            return nil
+            return [:]
         case .manualReview where reservation.tx.isEmpty:
-            return nil
+            return [:]
         case .proofReady, .submitted, .unknown, .manualReview:
-            guard let note = notesByID[reservation.noteID] else { return nil }
+            guard let note = notesByID[reservation.noteID] else { return [:] }
             let expected = reservation.operationID.flatMap { ledger.operations[$0]?.expected }
-            return try await reconcileSpend(reservation, nullifier: note.nullifier, expected: expected, lookup: lookup, now: now)
+            return try await reconcileSpend(reservation, nullifier: note.nullifier, expected: expected, notesByID: notesByID, lookup: lookup, now: now)
         default:
-            return nil
+            return [:]
         }
     }
 
@@ -270,67 +270,75 @@ public struct ClairveilSpendLifecycle {
         }
     }
 
-    private func reconcileSpend(_ reservation: NoteReservation, nullifier: String, expected: OperationOutputEvidence?,
-                                lookup: some PrivacyTransactionLookup, now: Date) async throws -> ReconcileResult? {
+    private func reconcileSpend(_ reservation: NoteReservation, nullifier: String, expected: OperationOutputEvidence?, notesByID: [String: FoundNote],
+                                lookup: some PrivacyTransactionLookup, now: Date) async throws -> [String: ReconcileResult] {
         guard reservation.status == .proofReady else {
-            return try await reconcileBroadcast(reservation, nullifier: nullifier, expected: expected, lookup: lookup, now: now)
+            return try await reconcileBroadcast(reservation, nullifier: nullifier, expected: expected, notesByID: notesByID, lookup: lookup, now: now)
         }
-        guard !reservation.holdsLiveLease(at: now) else { return nil }
-        if !reservation.tx.isEmpty {
-            let unknown = try await abandonAttempt(reservation, now: now)
-            return try await reconcileBroadcast(unknown, nullifier: nullifier, expected: expected, lookup: lookup, now: now)
+        if reservation.tx.isEmpty, let handoff = reservation.handoffExpiresAt {
+            return try await reconcileHandoff(reservation, expiresAt: handoff, nullifier: nullifier, notesByID: notesByID, now: now)
         }
-        if let handoff = reservation.handoffExpiresAt {
-            let chainTime = try await context.queries.latestBlockTime()
-            guard chainTime >= handoff else { return nil }
-            guard try await nullifierSpent(nullifier) else {
-                try await store.update { ledger in
-                    _ = try ledger.replan(reservation.reservationID, from: .proofReady, leaseToken: nil, now: now, chainTime: chainTime)
-                }
-                return nil
-            }
-            let unseen = ObservedTransaction(tx: reservation.tx, outcome: .notFound, output: .unobserved)
-            return try await store.update {
-                try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: unseen, nullifierSpent: true), now: now, chainTime: chainTime)
-            }
+        guard !reservation.holdsLiveLease(at: now) else { return [:] }
+        guard !reservation.tx.isEmpty else {
+            try await replanAbandoned(reservation, now: now)
+            return [:]
         }
-        try await replanAbandoned(reservation, now: now)
-        return nil
+        let unknown = try await abandonAttempt(reservation, now: now)
+        return try await reconcileBroadcast(unknown, nullifier: nullifier, expected: expected, notesByID: notesByID, lookup: lookup, now: now)
     }
 
-    private func reconcileBroadcast(_ reservation: NoteReservation, nullifier: String, expected: OperationOutputEvidence?,
-                                    lookup: some PrivacyTransactionLookup, now: Date) async throws -> ReconcileResult? {
-        guard [.submitted, .unknown, .manualReview].contains(reservation.status) else { return nil }
+    private func reconcileHandoff(_ reservation: NoteReservation, expiresAt: Date, nullifier: String, notesByID: [String: FoundNote],
+                                  now: Date) async throws -> [String: ReconcileResult] {
+        let chainTime = try await context.queries.latestBlockTime()
+        guard chainTime >= expiresAt else { return [:] }
+        guard try await anySpent([nullifier]) else {
+            return try await replanExpired(reservation, notesByID: notesByID, now: now, chainTime: chainTime) ?? [:]
+        }
+        let unseen = ObservedTransaction(tx: reservation.tx, outcome: .notFound, output: .unobserved)
+        let result = try await store.update {
+            try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: unseen, nullifierSpent: true), now: now, chainTime: chainTime)
+        }
+        return [reservation.reservationID: result]
+    }
+
+    private func reconcileBroadcast(_ reservation: NoteReservation, nullifier: String, expected: OperationOutputEvidence?, notesByID: [String: FoundNote],
+                                    lookup: some PrivacyTransactionLookup, now: Date) async throws -> [String: ReconcileResult] {
+        guard [.submitted, .unknown, .manualReview].contains(reservation.status) else { return [:] }
         guard let txHash = reservation.tx.txHash else {
             throw reservationFailure(ClairveilErrorCode.invalidReservation, "broadcast reservation \(reservation.reservationID) has no tx_hash")
         }
         let chainTime = reservation.broadcastExpiresAt == nil && reservation.handoffExpiresAt == nil
             ? nil : try await context.queries.latestBlockTime()
-        let spent = try await nullifierSpent(nullifier)
+        let spent = try await anySpent([nullifier])
         let observed = try await observedTransaction(txHash: txHash, expected: expected, lookup: lookup)
-        if let handoff = reservation.handoffExpiresAt, let chainTime, chainTime < handoff, observed.outcome != .succeeded { return nil }
-        if observed.outcome == .pending && !spent { return nil }
-        if observed.outcome == .notFound, spent, let expiresAt = reservation.broadcastExpiresAt, let chainTime, chainTime < expiresAt { return nil }
+        if let handoff = reservation.handoffExpiresAt, let chainTime, chainTime < handoff, observed.outcome != .succeeded { return [:] }
+        if observed.outcome == .pending && !spent { return [:] }
+        if observed.outcome == .notFound, spent, let expiresAt = reservation.broadcastExpiresAt, let chainTime, chainTime < expiresAt { return [:] }
         let result = try await store.update {
             try $0.reconcile(reservation.reservationID, evidence: OperationEvidence(transaction: observed, nullifierSpent: spent), now: now, chainTime: chainTime)
         }
+        let settled = [reservation.reservationID: result]
         guard result.reservationStatus == .unknown, let expiresAt = reservation.broadcastExpiresAt, let chainTime,
-              chainTime >= expiresAt else { return result }
-        let replanned = try await store.update {
-            try $0.replan(reservation.reservationID, from: .unknown, leaseToken: nil, now: now, chainTime: chainTime)
-        }
-        return ReconcileResult(reservationStatus: replanned.reservation.status, operationStatus: replanned.operation,
-                               requiresReview: result.requiresReview, reason: expiredBroadcastReason)
+              chainTime >= expiresAt else { return settled }
+        return try await replanExpired(reservation, notesByID: notesByID, now: now, chainTime: chainTime) ?? settled
+    }
+
+    private func replanExpired(_ reservation: NoteReservation, notesByID: [String: FoundNote], now: Date,
+                               chainTime: Date) async throws -> [String: ReconcileResult]? {
+        let inputs = try await store.read().activeInputs(ofOperationReserving: reservation.reservationID)
+        let nullifiers = inputs.compactMap { notesByID[$0.noteID]?.nullifier }
+        guard nullifiers.count == inputs.count, !inputs.contains(where: { $0.status == .manualReview }),
+              try await !anySpent(nullifiers) else { return nil }
+        return try await store.update { try $0.replanExpired(inputs, now: now, chainTime: chainTime) }
     }
 
     private func abandonAttempt(_ reservation: NoteReservation, now: Date) async throws -> NoteReservation {
         try await store.update { ledger in
             let current = try ledger.existingReservation(reservation.reservationID)
             guard current.status == .proofReady else { return current }
-            let attempt = ledger.operationReservations(of: current, status: .proofReady)
-            let refs = try attempt.map { sibling in
-                LeasedReservation(reservationID: sibling.reservationID, leaseToken: try ledger.acquireLease(
-                    sibling.reservationID, owner: leasePolicy.owner, ttl: leaseTTL, requiredStatus: .proofReady, now: now).token)
+            let refs = try ledger.activeInputs(ofOperationReserving: current.reservationID).map { input in
+                LeasedReservation(reservationID: input.reservationID, leaseToken: try ledger.acquireLease(
+                    input.reservationID, owner: leasePolicy.owner, ttl: leaseTTL, requiredStatus: .proofReady, now: now).token)
             }
             try ledger.markBroadcastUnknown(refs, tx: current.tx, accountSequence: current.accountSequence, broadcastError: lostBroadcastOutcome, now: now)
             return try ledger.existingReservation(reservation.reservationID)
@@ -346,22 +354,26 @@ public struct ClairveilSpendLifecycle {
     }
 
     private func replanAbandoned(_ reservation: NoteReservation, now: Date) async throws {
-        guard !reservation.holdsLiveLease(at: now) else { return }
         try await store.update { ledger in
-            let current = try ledger.existingReservation(reservation.reservationID)
-            guard current.status == reservation.status, !current.holdsLiveLease(at: now) else { return }
-            let lease = try ledger.acquireLease(current.reservationID, owner: leasePolicy.owner, ttl: leaseTTL,
-                                                requiredStatus: current.status, now: now)
-            try ledger.replan(current.reservationID, from: current.status, leaseToken: lease.token, now: now, chainTime: nil)
+            let inputs = try ledger.activeInputs(ofOperationReserving: reservation.reservationID)
+            guard inputs.allSatisfy({ $0.status == reservation.status && !$0.holdsLiveLease(at: now) }) else { return }
+            for input in inputs {
+                let lease = try ledger.acquireLease(input.reservationID, owner: leasePolicy.owner, ttl: leaseTTL,
+                                                    requiredStatus: input.status, now: now)
+                try ledger.replan(input.reservationID, from: input.status, leaseToken: lease.token, now: now, chainTime: nil)
+            }
         }
     }
 
-    private func nullifierSpent(_ nullifierHex: String) async throws -> Bool {
-        let nullifier = try canonicalNullifierKey(nullifierHex)
-        guard let spent = try await context.queries.checkNullifiers([nullifier])[nullifier] else {
-            throw ClairveilError(code: ClairveilErrorCode.malformedResponse, message: "nullifier status is missing for \(nullifier)")
-        }
-        return spent
+    private func anySpent(_ nullifierHexes: [String]) async throws -> Bool {
+        let nullifiers = try nullifierHexes.map(canonicalNullifierKey)
+        let statuses = try await context.queries.checkNullifiers(nullifiers)
+        return try nullifiers.map { nullifier in
+            guard let spent = statuses[nullifier] else {
+                throw ClairveilError(code: ClairveilErrorCode.malformedResponse, message: "nullifier status is missing for \(nullifier)")
+            }
+            return spent
+        }.contains(true)
     }
 
     private func observedTransaction(txHash: String, expected: OperationOutputEvidence?,
@@ -411,10 +423,11 @@ extension NoteReservation {
 }
 
 extension ReservationLedger {
-    func operationReservations(of reservation: NoteReservation, status: NoteReservationStatus) -> [NoteReservation] {
-        guard let operationID = reservation.operationID else { return [reservation] }
+    func activeInputs(ofOperationReserving reservationID: String) throws -> [NoteReservation] {
+        let reservation = try existingReservation(reservationID)
+        guard let operationID = reservation.operationID else { return [reservation].filter(\.status.isActive) }
         return reservations.values
-            .filter { $0.operationID == operationID && $0.status == status }
+            .filter { $0.operationID == operationID && $0.status.isActive }
             .sorted { $0.reservationID < $1.reservationID }
     }
 }

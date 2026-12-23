@@ -53,11 +53,11 @@ Whenever notes need a new plan, their operation does too, unless it already sett
 
 ## Reconcile
 
-``ClairveilSpendLifecycle/reconcile(_:lookup:)`` reads each input's nullifier on chain, then looks up its transaction with your ``PrivacyTransactionLookup``, and returns a ``ReconcileReport``. Its ``ReconcileReport/results`` hold a ``ReconcileResult`` for each broadcast it settled, keyed by reservation ID:
+``ClairveilSpendLifecycle/reconcile(_:lookup:)`` reads each input's nullifier on chain, then looks up its transaction with your ``PrivacyTransactionLookup``, and returns a ``ReconcileReport``. Its ``ReconcileReport/results`` hold a ``ReconcileResult`` for each broadcast or relayed withdrawal it settled, keyed by reservation ID:
 
 - A transaction that succeeded with the expected output settles its notes as spent.
 - A spent note without matching transaction evidence needs review: its ``ReconcileResult/requiresReview`` is `true`. While the lookup does not find the transaction yet, the reconcile waits until the chain's block time reaches the message expiry, so an indexer that lags behind the nullifier is not mistaken for a conflict.
-- A failed transaction, or an unknown one the chain no longer accepts because its expiry has passed in chain time, frees the notes for a new plan.
+- A failed transaction, or an unknown one the chain no longer accepts because its expiry has passed in chain time, frees the notes for a new plan. An expired spend with several inputs is replanned as a whole, once every input is among the notes you pass and unspent; until then it stays unknown.
 - A reservation in manual review that recorded a broadcast is settled by the same evidence, so a later spent or failed answer brings it out of review.
 
 A transfer is matched by its output commitment and audit disclosure digest, a batch by its first payment's output, and a withdrawal, which creates no output, by its transaction and spent input nullifiers.

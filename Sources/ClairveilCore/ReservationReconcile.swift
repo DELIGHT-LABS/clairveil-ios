@@ -1,5 +1,7 @@
 import Foundation
 
+private let expiredSpendReason = "the chain no longer accepts the unseen tx"
+
 public enum ReservationTxOutcome: Sendable {
     case notFound
     case pending
@@ -72,6 +74,16 @@ extension ReservationLedger {
             let updated = try settle(reservation, operation, to: .confirmedSpent, operationTarget: .succeeded, now: now, chainTime: chainTime)
             return settledResult(updated.reservation, updated.operation, requested: .succeeded, reason: "operation evidence matched")
         }
+    }
+
+    mutating func replanExpired(_ inputs: [NoteReservation], now: Date, chainTime: Date) throws -> [String: ReconcileResult] {
+        var results: [String: ReconcileResult] = [:]
+        for input in inputs {
+            let replanned = try replan(input.reservationID, from: input.status, leaseToken: nil, now: now, chainTime: chainTime)
+            results[input.reservationID] = settledResult(replanned.reservation.status, replanned.operation, requested: .replanRequired,
+                                                         reason: expiredSpendReason)
+        }
+        return results
     }
 
     private mutating func settle(_ reservation: NoteReservation, _ operation: ReservationOperation?, to target: NoteReservationStatus,

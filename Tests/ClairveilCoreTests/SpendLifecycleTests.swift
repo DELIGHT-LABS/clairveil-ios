@@ -238,6 +238,62 @@ final class SpendLifecycleTests: XCTestCase {
         XCTAssertEqual(report.results[scenario.reservationID]?.operationStatus, .replanRequired)
     }
 
+    private func assertTwoInputs(_ store: InMemoryReservationStore, _ statuses: [NoteReservationStatus], _ operation: NoteOperationStatus,
+                                 file: StaticString = #filePath, line: UInt = #line) async {
+        let ledger = await store.ledger
+        XCTAssertEqual([scenario.reservationID, scenario.secondReservationID].map { ledger.reservations[$0]?.status }, statuses, file: file, line: line)
+        XCTAssertEqual(ledger.operations[scenario.operationID]?.status, operation, file: file, line: line)
+    }
+
+    func testAnExpiredTwoInputSpendIsReplannedOnlyOnceBothNotesAreChecked() async throws {
+        let notes = try scenario.twoNotes()
+        let store = InMemoryReservationStore(try scenario.twoInputAttemptedLedger(for: notes))
+        let missing = FixedTransactionLookup(.notFound, included: false)
+        let chain = FakePrivacyChain()
+        chain.blockTime = ReservationScenario.messageExpiry
+        let lifecycle = try scenario.lifecycle(chain, store: store, at: ReservationScenario.messageExpiry)
+
+        for note in notes {
+            let partial = try await lifecycle.reconcile([note], lookup: missing)
+            XCTAssertEqual(partial.results.values.map(\.reservationStatus), [.unknown])
+            XCTAssertEqual(partial.results.values.map(\.operationStatus), [.unknown])
+            await assertTwoInputs(store, [.unknown, .unknown], .unknown)
+        }
+
+        let report = try await lifecycle.reconcile(notes, lookup: missing)
+        await assertTwoInputs(store, [.replanRequired, .replanRequired], .replanRequired)
+        XCTAssertEqual(report.results.keys.sorted(), [scenario.reservationID, scenario.secondReservationID])
+        XCTAssertTrue(report.results.values.allSatisfy { $0.reservationStatus == .replanRequired && $0.operationStatus == .replanRequired && !$0.requiresReview })
+        XCTAssertTrue(report.failures.isEmpty)
+    }
+
+    func testAnExpiredTwoInputSpendWithOneNoteSpentElsewhereStaysAConflict() async throws {
+        let notes = try scenario.twoNotes()
+        let store = InMemoryReservationStore(try scenario.twoInputAttemptedLedger(for: notes))
+        let missing = FixedTransactionLookup(.notFound, included: false)
+        let chain = FakePrivacyChain()
+        chain.blockTime = ReservationScenario.messageExpiry
+        chain.spentNullifiers = [try canonicalNullifierKey(notes[1].nullifier)]
+        let lifecycle = try scenario.lifecycle(chain, store: store, at: ReservationScenario.messageExpiry)
+
+        _ = try await lifecycle.reconcile(notes, lookup: missing)
+        await assertTwoInputs(store, [.unknown, .confirmedSpent], .conflictSpent)
+
+        let report = try await lifecycle.reconcile(notes, lookup: missing)
+        await assertTwoInputs(store, [.replanRequired, .confirmedSpent], .conflictSpent)
+        XCTAssertEqual(report.results[scenario.reservationID]?.requiresReview, true)
+    }
+
+    func testAnAbandonedTwoInputProofIsReplannedAsAWhole() async throws {
+        let notes = try scenario.twoNotes()
+        let store = InMemoryReservationStore(try scenario.twoInputProofReadyLedger(for: notes).ledger)
+
+        _ = try await scenario.lifecycle(FakePrivacyChain(), store: store, at: scenario.afterLease)
+            .reconcile([notes[0]], lookup: FixedTransactionLookup(.notFound, included: false))
+
+        await assertTwoInputs(store, [.replanRequired, .replanRequired], .replanRequired)
+    }
+
     func testAbandonedWorkIsReplannedOnceItsLeaseExpires() async throws {
         let note = try scenario.note()
         let proving = InMemoryReservationStore(try scenario.provingLedger(for: note).ledger)
@@ -292,12 +348,39 @@ final class SpendLifecycleTests: XCTestCase {
         chain.blockTime = handoffExpiry.addingTimeInterval(1)
         let lifecycle = try scenario.lifecycle(chain, store: store, at: handoffExpiry.addingTimeInterval(-1))
 
-        _ = try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
+        let report = try await lifecycle.reconcile([note], lookup: FixedTransactionLookup(.notFound, included: false))
 
         let replanned = try await status(store)
         let operation = try await operationStatus(store)
         XCTAssertEqual(replanned, .replanRequired)
         XCTAssertEqual(operation, .replanRequired)
+        XCTAssertEqual(report.results, [scenario.reservationID: ReconcileResult(
+            reservationStatus: .replanRequired, operationStatus: .replanRequired, requiresReview: false,
+            reason: "the chain no longer accepts the unseen tx")])
+    }
+
+    func testAnExpiredRelayHandoffIsReplannedWhileItsProvingLeaseIsStillLive() async throws {
+        let note = try scenario.note()
+        let handoffExpiry = ReservationScenario.now.addingTimeInterval(ReservationScenario.leaseTTL / 2)
+        var (ledger, refs) = try scenario.proofReadyLedger(for: note)
+        try ledger.recordRelayHandoff(refs[0], expiresAt: handoffExpiry, now: ReservationScenario.now)
+        let store = InMemoryReservationStore(ledger)
+        let chain = FakePrivacyChain()
+        let lifecycle = try scenario.lifecycle(chain, store: store, at: handoffExpiry)
+        XCTAssertTrue(try XCTUnwrap(ledger.reservations[scenario.reservationID]).holdsLiveLease(at: handoffExpiry))
+        let lookup = FixedTransactionLookup(.notFound, included: false)
+
+        chain.blockTime = handoffExpiry.addingTimeInterval(-1)
+        let waiting = try await lifecycle.reconcile([note], lookup: lookup)
+        XCTAssertTrue(waiting.results.isEmpty)
+        let held = try await status(store)
+        XCTAssertEqual(held, .proofReady)
+
+        chain.blockTime = handoffExpiry
+        let report = try await lifecycle.reconcile([note], lookup: lookup)
+        let operation = try await operationStatus(store)
+        XCTAssertEqual(operation, .replanRequired)
+        XCTAssertEqual(report.results[scenario.reservationID]?.reservationStatus, .replanRequired)
     }
 
     func testABroadcastRelayHandoffWaitsForTheChainClockNotTheDeviceClock() async throws {
