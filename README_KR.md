@@ -13,7 +13,7 @@ iOS 15 이상, Xcode 26 이상
 | 제품 | 용도 |
 | --- | --- |
 | `ClairveilCore` | 키, 노트 조회, 지출 계획과 준비, 지출 수명주기, 공개, 원격 prover 클라이언트 |
-| `ClairveilOnDeviceProver` | 기기에서 audit-field 증명 생성과 검증 |
+| `ClairveilOnDeviceProver` | Maroo v0.11.1 압축 번들로 입금·일반 송금(2×2)·출금 증명 생성, 기기 및 원격 증명 검증 |
 | `ClairveilCosmos` | Cosmos SDK 체인에서 프라이버시 트랜잭션 서명, 전송, 조회 |
 
 ```swift

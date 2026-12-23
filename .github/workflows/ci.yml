@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      wallet_integration:
+        description: Run Go and simulator proofs with the Maroo v0.11.1 compressed release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,7 +41,7 @@ jobs:
             (cd "$module" && test -z "$(gofmt -l .)")
           done
           (cd tools/conformance && go vet ./...)
-          (cd native/auditfieldprover && go vet -tags=clairveil_wallet ./...)
+          (cd native/auditfieldprover && go vet -tags=clairveil_wallet,wallet_integration ./...)
       - name: Check fixtures against the pinned Clairveil module
         working-directory: tools/conformance
         run: go test ./...
@@ -45,7 +50,7 @@ jobs:
         run: |
           echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
           go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
-      - name: Prove and verify every audit circuit
+      - name: Test SDK routing and verify reference proofs for all four circuits
         working-directory: native/auditfieldprover
         run: |
           go test -tags=clairveil_wallet -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"
@@ -71,16 +76,39 @@ jobs:
             tools/conformance/go.sum
       - name: Build the xcframework from this commit
         run: tools/build-audit-field-prover.sh
-      - name: Generate development-only audit-field artifacts with the pinned clairveil setup
-        working-directory: native/auditfieldprover
+      - name: Configure test fixtures
         run: |
           echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
           echo "AUDITFIELDPROVER_FIXTURE_DIR=$RUNNER_TEMP/device-proofs" >> "$GITHUB_ENV"
           echo "CLAIRVEIL_SWIFT_ENVELOPES=$RUNNER_TEMP/swift-envelopes.json" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/device-proofs"
-          go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
-      - name: Test the package on the iOS simulator, proving every audit circuit on it
+      - name: Generate development artifacts for the transport and verifier tests
+        if: ${{ !inputs.wallet_integration }}
+        working-directory: native/auditfieldprover
+        run: go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$CLAIRVEIL_AUDIT_ARTIFACT_DIR"
+      - name: Fetch the pinned compressed bundle for wallet integration
+        if: inputs.wallet_integration
         env:
+          GH_TOKEN: ${{ secrets.MAROO_RELEASES_TOKEN }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          : "${GH_TOKEN:?Set MAROO_RELEASES_TOKEN with read access to Hashed-Open-Finance/maroo}"
+          archive=maroo-v0.11-wallet-compressed.zip
+          gh release download v0.11.1 --repo Hashed-Open-Finance/maroo --pattern "$archive"
+          echo "c164b691fcaa0968605d9b31fe5681de188eda725208ff26b711cd1a61c70d11  $archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d wallet
+          for part in common deposit transfer withdraw; do
+            unzip -q "wallet/$part.zip" -d "$CLAIRVEIL_AUDIT_ARTIFACT_DIR"
+          done
+      - name: Prove all three wallet circuits with the cached Go SDK
+        if: inputs.wallet_integration
+        working-directory: native/auditfieldprover
+        run: |
+          go test -tags=clairveil_wallet,wallet_integration -count=1 -timeout 30m -v -run '^TestWalletSDKProverIntegration$' . | tee "$RUNNER_TEMP/wallet.log"
+          grep -q -- '--- PASS: TestWalletSDKProverIntegration ' "$RUNNER_TEMP/wallet.log"
+      - name: Test the Swift package on the iOS simulator
+        env:
+          WALLET_INTEGRATION: ${{ inputs.wallet_integration }}
           TEST_RUNNER_CLAIRVEIL_AUDIT_ARTIFACT_DIR: ${{ env.CLAIRVEIL_AUDIT_ARTIFACT_DIR }}
           TEST_RUNNER_AUDITFIELDPROVER_FIXTURE_DIR: ${{ env.AUDITFIELDPROVER_FIXTURE_DIR }}
           TEST_RUNNER_CLAIRVEIL_SWIFT_ENVELOPES_OUT: ${{ env.CLAIRVEIL_SWIFT_ENVELOPES }}
@@ -90,17 +118,22 @@ jobs:
         run: |
           simulator="$(xcrun simctl list devices available --json | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')"
           log="$RUNNER_TEMP/swift-tests.log"
-          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator" | tee "$log"
+          if [[ "$WALLET_INTEGRATION" == true ]]; then
+            # The replay and helper tests also write the deposit fixture.
+            options=(-parallel-testing-enabled NO)
+          else
+            options=(-skip-testing:ClairveilOnDeviceProverTests/WalletProofTests)
+          fi
+          xcodebuild test -scheme clairveil-ios-Package -destination "id=$simulator" "${options[@]}" | tee "$log"
           if grep -E "Test Case .* skipped" "$log" | grep -v "LiveLifecycleTests"; then
             exit 1
           fi
-      - name: Verify the device proofs and match them against the reference prover
+      - name: Verify three simulator proofs and compare them with the reference prover
+        if: inputs.wallet_integration
         working-directory: native/auditfieldprover
         run: |
           go test -tags=clairveil_wallet -count=1 -timeout 30m -v -run '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/device-proofs.log"
-          if grep -- '--- SKIP' "$RUNNER_TEMP/device-proofs.log"; then
-            exit 1
-          fi
+          grep -q -- '--- PASS: TestDeviceResponsesVerifyAndMatchReferenceProver ' "$RUNNER_TEMP/device-proofs.log"
       - name: Decrypt Swift-encrypted note envelopes with Go
         working-directory: tools/conformance
         run: go test -count=1 -run '^TestSwiftEnvelopesDecryptInGo$' ./...

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	privacycircuit "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	privacybatch "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/batchtransfer"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
 	privacyscan "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/scan"
 	privacytransfer "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/transfer"
@@ -75,31 +75,31 @@ func TestEveryAuditCircuitIsCovered(t *testing.T) {
 	require.Equal(t, privacyzk.AuditFieldCircuitIDs(), covered)
 }
 
-func TestEveryAuditCircuitProofVerifiesLikeTheChain(t *testing.T) {
+func TestReferenceProofsVerifyLikeTheChain(t *testing.T) {
 	dir := artifactDir(t)
-	prover, err := NewProver(dir)
-	require.NoError(t, err)
 	verifier, err := NewVerifier(dir)
 	require.NoError(t, err)
 	registry := artifactRegistry(t, dir)
+	reference := referenceProver(registry)
 	identity, err := registry.LocalCircuitSetIdentity()
 	require.NoError(t, err)
 	consensus, err := proto.Marshal(identity)
 	require.NoError(t, err)
 	for _, entry := range auditCircuitWitnesses {
+		// The pinned wallet bundle omits batch proving keys. Development
+		// setups exercise the verifier against all four reference proofs.
+		if entry.circuit == privacyzk.CircuitBatchJoinSplitAuditField && verifier.artifactHash == localprover.ManifestHash() {
+			continue
+		}
 		t.Run(string(entry.circuit), func(t *testing.T) {
-			prepared, full := entry.build(t, prover.artifactHash)
+			prepared, full := entry.build(t, verifier.artifactHash)
 			defer prepared.Clear()
+			defer clearWitness(full)
 			request, err := provertransport.NewAuditFieldProofRequest(prepared, full)
 			require.NoError(t, err)
+			defer clear(request.Witness)
 			require.Equal(t, string(entry.circuit), request.CircuitID)
-			requestJSON, err := json.Marshal(request)
-			require.NoError(t, err)
-			require.NoError(t, prover.Prepare(request.CircuitID, consensus))
-
-			responseJSON, err := prover.Prove(requestJSON)
-			require.NoError(t, err)
-			response, err := provertransport.DecodeAuditFieldProofResponseJSON(responseJSON)
+			response, err := reference.ProveAuditField(*request)
 			require.NoError(t, err)
 			require.NoError(t, provertransport.ValidateAuditFieldProofResponseFraming(*request, *response))
 

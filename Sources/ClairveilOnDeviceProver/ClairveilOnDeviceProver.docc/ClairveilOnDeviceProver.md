@@ -8,7 +8,11 @@ Generate and verify audit-field proofs on the device.
 
 Both read the circuit artifacts from a directory your app supplies. The package ships none. ``OnDeviceAuditFieldProofTransport/artifactHash`` is the SHA-256 of that directory's manifest, the hash `PrivacySpendProver/init(prover:artifactHash:)` takes. The artifacts must match the verification keys registered on the network.
 
-For the Maroo v0.11.1 testnet bundle, deposits, simple transfers and withdrawals use the Clairveil v0.6.2 Go SDK. During warm-up or on first use, the SDK loads the circuit, compressed proving key and verifying key. The transport reuses the decoded prover for that circuit. If loading fails, the operation returns an error and a later request can retry. Development bundles and batch transfers use the artifact registry. Batch transfers need the batch circuit's artifacts.
+On-device proving supports deposits, simple transfers (2×2) and withdrawals with the Maroo v0.11.1 compressed testnet artifacts. Swift prepares the transaction and witness. The Clairveil v0.6.2 Go SDK checks the encoded witness against the public inputs, generates the proof and verifies it before returning it.
+
+Warm-up and first use share one SDK prover per circuit and transport. The SDK loads the circuit, compressed proving key and verifying key once on success. A failed load returns an error and the next request can retry. Every warm-up checks the chain's circuit identity, including cache hits.
+
+Warm-up and direct proof requests reject batch transfers (16×32) and manifests whose SHA-256 differs from the SDK's pinned manifest with `ClairveilErrorCode/proverRejected`. The transport never sends a witness to a server. Apps that need another circuit or setup can explicitly configure a remote prover and supply the matching verification artifacts.
 
 Proofs run one at a time. A proof whose deadline passes while it waits for its turn fails with `ClairveilErrorCode/transportTimedOut` instead of starting.
 
