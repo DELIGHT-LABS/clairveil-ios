@@ -1,8 +1,8 @@
 package auditfieldprover
 
 import (
+	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,26 +32,19 @@ const (
 func provedDeposit(t *testing.T) verifiedDeposit {
 	t.Helper()
 	dir := artifactDir(t)
-	prover, err := NewProver(dir)
-	require.NoError(t, err)
 	verifier, err := NewVerifier(dir)
 	require.NoError(t, err)
-	prepared, full := preparedDeposit(t, prover.artifactHash)
+	prepared, full := preparedDeposit(t, verifier.artifactHash)
 	defer prepared.Clear()
+	defer clearWitness(full)
 	request, err := provertransport.NewAuditFieldProofRequest(prepared, full)
 	require.NoError(t, err)
-	requestJSON, err := json.Marshal(request)
+	defer clear(request.Witness)
+	response, err := referenceProver(artifactRegistry(t, dir)).ProveAuditField(*request)
 	require.NoError(t, err)
-	responseJSON, err := prover.Prove(requestJSON)
-	require.NoError(t, err)
-	response, err := provertransport.DecodeAuditFieldProofResponseJSON(responseJSON)
-	require.NoError(t, err)
-	consensus := verifier.CircuitSetIdentity()
-	var inputs []byte
-	for _, input := range response.PublicInputs {
-		inputs = append(inputs, input...)
-	}
-	return verifiedDeposit{verifier, response.CircuitID, consensus, response.ArtifactHash, inputs, response.Proof}
+	deposit := verifiedDeposit{verifier, response.CircuitID, verifier.CircuitSetIdentity(), response.ArtifactHash, bytes.Join(response.PublicInputs, nil), response.Proof}
+	require.NoError(t, deposit.verify())
+	return deposit
 }
 
 func (d verifiedDeposit) verify() error {
@@ -138,7 +131,7 @@ func verifierBundleWithout(t *testing.T, dir string, missing privacyzk.CircuitID
 func TestAVerifierLoadsWithoutTheVerifyingKeysOfCircuitsItDoesNotVerify(t *testing.T) {
 	deposit := provedDeposit(t)
 	dir := artifactDir(t)
-	missing := privacyzk.AuditFieldCircuitIDs()[len(privacyzk.AuditFieldCircuitIDs())-1]
+	missing := privacyzk.CircuitBatchJoinSplitAuditField
 	bundle, missingFile := verifierBundleWithout(t, dir, missing)
 
 	verifier, err := NewVerifier(bundle)

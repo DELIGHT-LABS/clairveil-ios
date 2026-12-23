@@ -13,5 +13,6 @@ First release, implementing the wallet side of Clairveil v0.6.1.
 - File stores that rebuild a corrupt wallet projection on rescan and never discard reservations.
 - Submissions that record the transaction hash before the broadcast and never send an expired message.
 - User, audit and self-view disclosures.
-- Audit-field proofs from a remote prover or on the device, each verified locally and bounded by the spend's expiry.
+- On-device proving with the Clairveil v0.6.2 Go SDK for deposits, 2×2 transfers and withdrawals using the Maroo v0.11.1 compressed bundle. Warm-up and proving share a cached prover per circuit.
+- Explicit remote proving for other setups and batch transfers. Both paths verify proofs locally and respect the spend's expiry.
 - A Cosmos SDK submitter and transaction lookup.

@@ -5,13 +5,83 @@ import Foundation
 import XCTest
 @testable import ClairveilCore
 
+private let manifestName = "privacy_zk_manifest.json"
+private let denomEnv = "CLAIRVEIL_DENOM"
+
+private func environment(_ name: String) throws -> String {
+    guard let value = ProcessInfo.processInfo.environment[name] else {
+        throw XCTSkip("set \(name)")
+    }
+    return value
+}
+
+private func artifactDirectory() throws -> URL {
+    URL(fileURLWithPath: try environment("CLAIRVEIL_AUDIT_ARTIFACT_DIR"), isDirectory: true)
+}
+
+private func auditChain(manifest: Data) throws -> (rest: ClairveilPrivacyREST, trust: ClairveilNetworkTrust) {
+    let chain = try LocalAuditChain(keyRecords: URL(fileURLWithPath: try environment("CLAIRVEIL_AUDIT_KEY_RECORDS")), manifest: manifest,
+                                    denom: try environment(denomEnv))
+    return (ClairveilPrivacyREST(restBaseURL: LocalAuditChain.restBaseURL, transport: chain), chain.trust)
+}
+
 final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
-    private static let artifactDirectoryEnv = "CLAIRVEIL_AUDIT_ARTIFACT_DIR"
+    func testAVerifierWithoutArtifactsFailsAtConstruction() throws {
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: empty) }
+
+        XCTAssertThrowsError(try OnDeviceAuditProofVerifier(artifactDirectory: empty)) {
+            XCTAssertEqual(($0 as? ClairveilError)?.code, .proverUnavailable)
+        }
+    }
+
+    func testTheTransportReportsTheSHA256OfItsManifest() throws {
+        let directory = try artifactDirectory()
+        let manifest = try Data(contentsOf: directory.appendingPathComponent(manifestName))
+
+        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: directory)
+
+        XCTAssertEqual(transport.artifactHash, Data(SHA256.hash(data: manifest)))
+    }
+
+    func testARequestPastItsDeadlineIsNotProved() async throws {
+        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory())
+
+        do {
+            _ = try await transport.exchange(Data(), deadline: .distantPast)
+            XCTFail("a request past its deadline must not be proved")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error, ClairveilError.proverDeadlineExceeded)
+        }
+    }
+
+    func testWarmUpRejectsAnUnpinnedManifestWithMatchingCircuitIdentity() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var manifest = try Data(contentsOf: artifactDirectory().appendingPathComponent(manifestName))
+        let (rest, _) = try auditChain(manifest: manifest)
+        // Change the file hash while preserving the chain's circuit identity.
+        manifest.append(contentsOf: " ".utf8)
+        try manifest.write(to: directory.appendingPathComponent(manifestName))
+        let prover = try AuditFieldProver(
+            transport: OnDeviceAuditFieldProofTransport(artifactDirectory: directory),
+            verifier: OnDeviceAuditProofVerifier(artifactDirectory: directory))
+        do {
+            try await prover.prepare(.deposit, queries: rest)
+            XCTFail("an unpinned manifest must not enable local proving")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error.code, .proverRejected)
+            XCTAssertTrue(error.message.contains("unsupported local proving manifest"), error.message)
+        }
+    }
+}
+
+final class WalletProofTests: XCTestCase {
     private static let fixtureDirectoryEnv = "AUDITFIELDPROVER_FIXTURE_DIR"
-    private static let keyRecordsEnv = "CLAIRVEIL_AUDIT_KEY_RECORDS"
-    private static let denomEnv = "CLAIRVEIL_DENOM"
     private static let accountPrefixEnv = "CLAIRVEIL_ACCOUNT_PREFIX"
-    private static let manifestName = "privacy_zk_manifest.json"
     private static let requestFixtureSuffix = "_request.json"
     private static let responseFixtureSuffix = "_response.json"
     private static let circuitIdentityFixture = "consensus_circuit_identity.pb"
@@ -30,13 +100,13 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
 
         func prepare(circuitID: String, consensusCircuitIdentity: Data) async throws {
             try await base.prepare(circuitID: circuitID, consensusCircuitIdentity: consensusCircuitIdentity)
-            try consensusCircuitIdentity.write(to: fixtureDirectory.appendingPathComponent(OnDeviceAuditFieldProofTransportTests.circuitIdentityFixture))
+            try consensusCircuitIdentity.write(to: fixtureDirectory.appendingPathComponent(WalletProofTests.circuitIdentityFixture))
         }
 
         func exchange(_ request: Data, deadline: Date) async throws -> Data {
-            try request.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + OnDeviceAuditFieldProofTransportTests.requestFixtureSuffix))
+            try request.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + WalletProofTests.requestFixtureSuffix))
             let response = try await base.exchange(request, deadline: deadline)
-            try response.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + OnDeviceAuditFieldProofTransportTests.responseFixtureSuffix))
+            try response.write(to: fixtureDirectory.appendingPathComponent(kind.circuitID + WalletProofTests.responseFixtureSuffix))
             return response
         }
     }
@@ -57,10 +127,10 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
             let body = try await base.exchange(request, deadline: deadline)
             var response = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             guard let firstProof else {
-                firstProof = response[OnDeviceAuditFieldProofTransportTests.proofField]
+                firstProof = response[WalletProofTests.proofField]
                 return body
             }
-            response[OnDeviceAuditFieldProofTransportTests.proofField] = firstProof
+            response[WalletProofTests.proofField] = firstProof
             return try JSONSerialization.data(withJSONObject: response)
         }
     }
@@ -71,37 +141,6 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
         let accountPrefix: String
         let account: String
         let keys: ClairveilKeySet
-    }
-
-    func testAVerifierWithoutArtifactsFailsAtConstruction() throws {
-        let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: empty) }
-
-        XCTAssertThrowsError(try OnDeviceAuditProofVerifier(artifactDirectory: empty)) {
-            XCTAssertEqual(($0 as? ClairveilError)?.code, .proverUnavailable)
-        }
-    }
-
-    func testTheTransportReportsTheSHA256OfItsManifest() throws {
-        let artifactDirectory = URL(fileURLWithPath: try environment(Self.artifactDirectoryEnv), isDirectory: true)
-        let manifest = try Data(contentsOf: artifactDirectory.appendingPathComponent(Self.manifestName))
-
-        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory)
-
-        XCTAssertEqual(transport.artifactHash, Data(SHA256.hash(data: manifest)))
-    }
-
-    func testARequestPastItsDeadlineIsNotProved() async throws {
-        let artifactDirectory = URL(fileURLWithPath: try environment(Self.artifactDirectoryEnv), isDirectory: true)
-        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory)
-
-        do {
-            _ = try await transport.exchange(Data(), deadline: .distantPast)
-            XCTFail("a request past its deadline must not be proved")
-        } catch let error as ClairveilError {
-            XCTAssertEqual(error, ClairveilError.proverDeadlineExceeded)
-        }
     }
 
     func testDepositIsProvedOnDevice() async throws {
@@ -159,35 +198,31 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
         XCTAssertFalse(message.proof.isEmpty)
     }
 
-    func testBatchTransferIsProvedOnDevice() async throws {
-        let session = try await session(.batch16x32)
-        let spent = try spentNotes(count: Self.sharedSubtreeLeaves, keys: session.keys, denom: session.asset.canonicalDenom)
-        let owner = try session.keys.requireSpend()
-        let payment = try batchPlannedPayment(BatchPayment(recipient: try shieldedAddress(keys: deriveKeySet(Self.recipientSeed)),
-                                                           amount: Self.noteAmount, disclosure: .allPrivate))
-        let plan = try makeBatchTransferPlan(inputs: spent.map(\.note), payments: [payment], ownerSpendPubKey: owner.pubKey,
-                                             ownerViewPubKey: session.keys.view.pubKey)
-        let message = try await buildAuditBatchTransferMessage(
-            creator: session.account, inputs: spent, plan: plan, asset: session.asset, keys: session.keys, proving: session.proving)
-
-        XCTAssertFalse(message.proof.isEmpty)
+    func testBatchTransferIsRejectedDuringWarmUp() async throws {
+        do {
+            _ = try await session(.batch16x32)
+            XCTFail("the wallet prover must reject batch transfers")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error.code, .proverRejected)
+            XCTAssertTrue(error.message.contains("unsupported local proving circuit"), error.message)
+        }
     }
 
     private func session(
         _ kind: AuditKind,
         wrapping wrap: (any AuditFieldProofTransport) -> any AuditFieldProofTransport = { $0 }
     ) async throws -> Session {
-        let artifactDirectory = URL(fileURLWithPath: try environment(Self.artifactDirectoryEnv), isDirectory: true)
+        let directory = try artifactDirectory()
         let fixtureDirectory = URL(fileURLWithPath: try environment(Self.fixtureDirectoryEnv), isDirectory: true)
-        let manifest = try Data(contentsOf: artifactDirectory.appendingPathComponent(Self.manifestName))
+        let manifest = try Data(contentsOf: directory.appendingPathComponent(manifestName))
         let (rest, trust) = try auditChain(manifest: manifest)
         let accountPrefix = try environment(Self.accountPrefixEnv)
         let prover = AuditFieldProver(
             transport: wrap(RecordingTransport(
-                base: try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory),
+                base: try OnDeviceAuditFieldProofTransport(artifactDirectory: directory),
                 fixtureDirectory: fixtureDirectory,
                 kind: kind)),
-            verifier: try OnDeviceAuditProofVerifier(artifactDirectory: artifactDirectory))
+            verifier: try OnDeviceAuditProofVerifier(artifactDirectory: directory))
         let artifactHash = Array(SHA256.hash(data: manifest))
         let currentSnapshot = { try await rest.auditSnapshot(trust: trust, artifactHash: artifactHash) }
         async let snapshot = currentSnapshot()
@@ -199,16 +234,10 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
                 expiresAtUnix: unixSeconds(Date()) + Self.spendExpirySeconds,
                 currentSnapshot: currentSnapshot,
                 nowUnix: { unixSeconds(Date()) }),
-            asset: try await rest.assetByDenom(try environment(Self.denomEnv)),
+            asset: try await rest.assetByDenom(try environment(denomEnv)),
             accountPrefix: accountPrefix,
             account: try Bech32.encode(hrp: accountPrefix, data8: Self.accountBytes),
             keys: deriveKeySet(Self.ownerSeed))
-    }
-
-    private func auditChain(manifest: Data) throws -> (rest: ClairveilPrivacyREST, trust: ClairveilNetworkTrust) {
-        let chain = try LocalAuditChain(keyRecords: URL(fileURLWithPath: try environment(Self.keyRecordsEnv)), manifest: manifest,
-                                        denom: try environment(Self.denomEnv))
-        return (ClairveilPrivacyREST(restBaseURL: LocalAuditChain.restBaseURL, transport: chain), chain.trust)
     }
 
     private func spentNotes(count: Int, keys: ClairveilKeySet, denom: String) throws -> [AuditSpentNote] {
@@ -224,12 +253,5 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
                 path: [leaves[1 - index]] + (1..<noteTreeDepthV1).map { empty[$0] },
                 pathHelper: [index] + Array(repeating: 0, count: noteTreeDepthV1 - 1)))
         }
-    }
-
-    private func environment(_ name: String) throws -> String {
-        guard let value = ProcessInfo.processInfo.environment[name] else {
-            throw XCTSkip("set \(name)")
-        }
-        return value
     }
 }

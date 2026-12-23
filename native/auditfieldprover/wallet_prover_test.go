@@ -1,6 +1,7 @@
 package auditfieldprover
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -9,8 +10,43 @@ import (
 
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
+	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
+	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWalletRejectsUnsupportedLocalProving(t *testing.T) {
+	identity := &privacytypes.CircuitSetIdentity{CircuitSetId: privacyzk.AuditFieldCircuitSetID}
+	consensus, err := identity.Marshal()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		hash  [artifactHashSize]byte
+		build witnessBuilder
+		want  string
+	}{
+		{"unpinned manifest", sha256.Sum256([]byte("development setup")), preparedDeposit, "unsupported local proving manifest"},
+		{"batch", localprover.ManifestHash(), preparedBatchTransfer, "unsupported local proving circuit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Prover{identity: identity, artifactHash: tc.hash, wallet: walletCircuits(t.TempDir(), tc.hash)}
+			prepared, full := tc.build(t, tc.hash)
+			defer prepared.Clear()
+			defer clearWitness(full)
+			request, err := provertransport.NewAuditFieldProofRequest(prepared, full)
+			require.NoError(t, err)
+			defer clear(request.Witness)
+			encoded, err := json.Marshal(request)
+			require.NoError(t, err)
+			defer clear(encoded)
+
+			// A direct request must enforce the same limits even without warm-up.
+			_, err = p.Prove(encoded)
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, p.Prepare(request.CircuitID, consensus), tc.want)
+		})
+	}
+}
 
 func TestWalletCircuitsCacheOneProverPerCircuit(t *testing.T) {
 	hash := localprover.ManifestHash()
@@ -60,16 +96,17 @@ func TestWalletLoadFailurePropagatesAndCanBeRetried(t *testing.T) {
 	c.load = func() (*localprover.Prover, error) { return nil, loadErr }
 	prepared, full := preparedDeposit(t, p.artifactHash)
 	defer prepared.Clear()
+	defer clearWitness(full)
 	request, err := provertransport.NewAuditFieldProofRequest(prepared, full)
 	require.NoError(t, err)
+	defer clear(request.Witness)
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
+	defer clear(encoded)
 	_, err = p.Prove(encoded)
 	require.ErrorIs(t, err, loadErr)
 
-	identity, err := p.registry.LocalCircuitSetIdentity()
-	require.NoError(t, err)
-	consensus, err := identity.Marshal()
+	consensus, err := p.identity.Marshal()
 	require.NoError(t, err)
 	require.ErrorIs(t, p.Prepare(localprover.Deposit, consensus), loadErr)
 	expected := &localprover.Prover{}

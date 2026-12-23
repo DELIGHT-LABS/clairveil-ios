@@ -13,13 +13,14 @@ import (
 	clairveiltypes "github.com/DELIGHT-LABS/clairveil/types"
 	privacyaudit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/audit"
 	privacydeposit "github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/deposit"
+	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/provertransport"
 	privacycrypto "github.com/DELIGHT-LABS/clairveil/x/privacy/crypto"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyv2 "github.com/DELIGHT-LABS/clairveil/x/privacy/types/v2"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
-	"github.com/consensys/gnark-crypto/ecc"
+	bn254fr "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	crypto_tedwards "github.com/consensys/gnark-crypto/ecc/bn254/twistededwards"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/witness"
@@ -60,35 +61,6 @@ func TestArtifactHashIsTheManifestSHA256(t *testing.T) {
 	require.Equal(t, expected[:], prover.ArtifactHash())
 }
 
-func TestDecodeWitnessBindsExactPI23(t *testing.T) {
-	inputs := make([]auditfield.Field32, publicInputCount)
-	values := make(chan any, len(inputs))
-	for i := range inputs {
-		inputs[i] = auditfield.Field32FromUint64(uint64(i + 1))
-		values <- new(big.Int).SetBytes(inputs[i][:])
-	}
-	close(values)
-	full, err := witness.New(ecc.BN254.ScalarField())
-	require.NoError(t, err)
-	require.NoError(t, full.Fill(len(inputs), 0, values))
-	var encoded bytes.Buffer
-	_, err = full.WriteTo(&encoded)
-	require.NoError(t, err)
-
-	request := proofRequest{
-		Version: proofRequestVersion, CircuitSetID: privacyzk.AuditFieldCircuitSetID,
-		CircuitID: string(privacyzk.CircuitDepositAuditField), ArtifactHash: bytes.Repeat([]byte{1}, artifactHashSize),
-		PublicInputs: fieldBytes(inputs), Witness: encoded.Bytes(),
-	}
-	decoded, err := decodeWitness(request)
-	require.NoError(t, err)
-	require.NotNil(t, decoded)
-
-	request.PublicInputs[0] = auditfield.Field32FromUint64(99).Bytes()
-	_, err = decodeWitness(request)
-	require.Error(t, err)
-}
-
 func TestProofRequestJSONIsStrict(t *testing.T) {
 	var request proofRequest
 	require.Error(t, decodeStrictJSON([]byte(`{"version":"v1","unexpected":true}`), &request))
@@ -102,10 +74,13 @@ func TestProveRejectsForeignArtifactHash(t *testing.T) {
 	require.NoError(t, err)
 	prepared, full := preparedDeposit(t, sha256.Sum256([]byte("foreign manifest")))
 	defer prepared.Clear()
+	defer clearWitness(full)
 	request, err := provertransport.NewAuditFieldProofRequest(prepared, full)
 	require.NoError(t, err)
+	defer clear(request.Witness)
 	requestJSON, err := json.Marshal(request)
 	require.NoError(t, err)
+	defer clear(requestJSON)
 	_, err = prover.Prove(requestJSON)
 	require.ErrorContains(t, err, "artifact hash")
 }
@@ -118,18 +93,28 @@ func TestPrepareRequiresConsensusCircuitIdentity(t *testing.T) {
 	require.NoError(t, err)
 	consensus, err := proto.Marshal(identity)
 	require.NoError(t, err)
-	require.NoError(t, prover.Prepare(string(privacyzk.CircuitDepositAuditField), consensus))
 
 	foreign := privacytypes.CloneCircuitSetIdentity(identity)
 	foreign.Circuits[0].VerifyingKeySha256 = fmt.Sprintf("%x", sha256.Sum256([]byte("foreign setup")))
 	foreignConsensus, err := proto.Marshal(foreign)
 	require.NoError(t, err)
-	require.ErrorContains(t, prover.Prepare(string(privacyzk.CircuitDepositAuditField), foreignConsensus), "consensus circuit identity")
+
+	// Exercise identity checks even when CI only has development artifacts.
+	prover.wallet = walletCircuits(dir, localprover.ManifestHash())
+	circuit := prover.wallet[localprover.Deposit]
+	circuit.load = func() (*localprover.Prover, error) { return &localprover.Prover{}, nil }
+	require.ErrorContains(t, prover.Prepare(localprover.Deposit, foreignConsensus), "consensus circuit identity")
+	require.Nil(t, circuit.prover)
+	require.NoError(t, prover.Prepare(localprover.Deposit, consensus))
+	require.NotNil(t, circuit.prover)
+	require.ErrorContains(t, prover.Prepare(localprover.Deposit, foreignConsensus), "consensus circuit identity")
 }
 
 func TestDeviceResponsesVerifyAndMatchReferenceProver(t *testing.T) {
 	fixtureDir := fixtureDir(t)
-	registry := artifactRegistry(t, artifactDir(t))
+	registry, hash, err := openArtifactRegistry(artifactDir(t))
+	require.NoError(t, err)
+	require.Equal(t, localprover.ManifestHash(), hash)
 	identity, err := registry.LocalCircuitSetIdentity()
 	require.NoError(t, err)
 	consensus, err := identity.Marshal()
@@ -137,15 +122,19 @@ func TestDeviceResponsesVerifyAndMatchReferenceProver(t *testing.T) {
 	deviceConsensus, err := os.ReadFile(filepath.Join(fixtureDir, identityFixture))
 	require.NoError(t, err)
 	require.Equal(t, consensus, deviceConsensus)
-	reference := provertransport.ReferenceAuditFieldProver{Artifacts: registryArtifacts{registry}, Runner: groth16Runner{}}
-	for _, circuit := range privacyzk.AuditFieldCircuitIDs() {
-		t.Run(string(circuit), func(t *testing.T) {
-			requestJSON, err := os.ReadFile(filepath.Join(fixtureDir, string(circuit)+requestFixtureSuffix))
+	reference := referenceProver(registry)
+	for _, circuit := range []string{localprover.Deposit, localprover.Transfer, localprover.Withdraw} {
+		t.Run(circuit, func(t *testing.T) {
+			requestJSON, err := os.ReadFile(filepath.Join(fixtureDir, circuit+requestFixtureSuffix))
 			require.NoError(t, err)
-			responseJSON, err := os.ReadFile(filepath.Join(fixtureDir, string(circuit)+responseFixtureSuffix))
+			defer clear(requestJSON)
+			responseJSON, err := os.ReadFile(filepath.Join(fixtureDir, circuit+responseFixtureSuffix))
 			require.NoError(t, err)
 			request, err := provertransport.DecodeAuditFieldProofRequestJSON(requestJSON)
 			require.NoError(t, err)
+			defer clear(request.Witness)
+			require.Equal(t, circuit, request.CircuitID)
+			require.Equal(t, hash[:], request.ArtifactHash)
 			response, err := provertransport.DecodeAuditFieldProofResponseJSON(responseJSON)
 			require.NoError(t, err)
 			require.NoError(t, provertransport.ValidateAuditFieldProofResponseFraming(*request, *response))
@@ -162,6 +151,11 @@ func TestDeviceResponsesVerifyAndMatchReferenceProver(t *testing.T) {
 			require.Equal(t, referenceResponse, response)
 		})
 	}
+}
+
+// The independent reference runner is only compiled into tests.
+func referenceProver(registry *privacyzk.ArtifactRegistry) provertransport.ReferenceAuditFieldProver {
+	return provertransport.ReferenceAuditFieldProver{Artifacts: registryArtifacts{registry}, Runner: groth16Runner{}}
 }
 
 type registryArtifacts struct{ registry *privacyzk.ArtifactRegistry }
@@ -251,4 +245,10 @@ func fieldBytes(inputs []auditfield.Field32) [][]byte {
 		result[i] = input.Bytes()
 	}
 	return result
+}
+
+func clearWitness(full witness.Witness) {
+	if values, ok := full.Vector().(bn254fr.Vector); ok {
+		clear(values)
+	}
 }

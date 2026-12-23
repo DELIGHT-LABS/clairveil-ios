@@ -13,7 +13,7 @@ iOS 15+, Xcode 26+
 | Product | Use |
 | --- | --- |
 | `ClairveilCore` | Keys, scanning, spend planning and preparation, the spend lifecycle, disclosures, remote prover client |
-| `ClairveilOnDeviceProver` | Audit-field proving and proof verification on the device |
+| `ClairveilOnDeviceProver` | Local proofs for deposits, 2×2 transfers and withdrawals with the Maroo v0.11.1 compressed bundle. Local verification of device and remote proofs. |
 | `ClairveilCosmos` | Signing, broadcasting and looking up privacy transactions on a Cosmos SDK chain |
 
 ```swift

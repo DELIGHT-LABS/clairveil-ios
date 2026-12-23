@@ -10,15 +10,10 @@ import (
 	"reflect"
 	"sync"
 
-	_ "github.com/DELIGHT-LABS/clairveil/x/privacy/circuit"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/client/sdk/localprover"
 	"github.com/DELIGHT-LABS/clairveil/x/privacy/crypto/auditfield"
 	privacytypes "github.com/DELIGHT-LABS/clairveil/x/privacy/types"
 	privacyzk "github.com/DELIGHT-LABS/clairveil/x/privacy/zk"
-	"github.com/consensys/gnark-crypto/ecc"
-	bn254fr "github.com/consensys/gnark-crypto/ecc/bn254/fr"
-	"github.com/consensys/gnark/backend/groth16"
-	"github.com/consensys/gnark/backend/witness"
 	"github.com/cosmos/gogoproto/proto"
 )
 
@@ -49,7 +44,7 @@ type proofResponse struct {
 }
 
 type Prover struct {
-	registry     *privacyzk.ArtifactRegistry
+	identity     *privacytypes.CircuitSetIdentity
 	artifactHash [artifactHashSize]byte
 	wallet       map[string]*walletCircuit
 }
@@ -76,8 +71,6 @@ func (c *walletCircuit) get() (*localprover.Prover, error) {
 }
 
 func walletCircuits(dir string, hash [artifactHashSize]byte) map[string]*walletCircuit {
-	// The wallet SDK pins one release. Local setup bundles and the batch
-	// circuit still use the registry. Never fall back after an SDK error.
 	if hash != localprover.ManifestHash() {
 		return nil
 	}
@@ -95,10 +88,11 @@ func NewProver(artifactDir string) (*Prover, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := registry.LocalCircuitSetIdentity(); err != nil {
+	identity, err := registry.LocalCircuitSetIdentity()
+	if err != nil {
 		return nil, err
 	}
-	return &Prover{registry: registry, artifactHash: artifactHash, wallet: walletCircuits(artifactDir, artifactHash)}, nil
+	return &Prover{identity: identity, artifactHash: artifactHash, wallet: walletCircuits(artifactDir, artifactHash)}, nil
 }
 
 func openArtifactRegistry(artifactDir string) (*privacyzk.ArtifactRegistry, [artifactHashSize]byte, error) {
@@ -127,25 +121,29 @@ func (p *Prover) ArtifactHash() []byte {
 	return bytes.Clone(p.artifactHash[:])
 }
 
+// Preparation and direct proof requests share the SDK's release and circuit limits.
+func (p *Prover) sdkProver(circuitID string) (*localprover.Prover, error) {
+	if p.wallet == nil {
+		return nil, fmt.Errorf("unsupported local proving manifest")
+	}
+	circuit := p.wallet[circuitID]
+	if circuit == nil {
+		return nil, fmt.Errorf("unsupported local proving circuit %q", circuitID)
+	}
+	return circuit.get()
+}
+
 func (p *Prover) Prepare(circuitID string, consensusCircuitIdentity []byte) error {
 	var consensus privacytypes.CircuitSetIdentity
 	if err := proto.Unmarshal(consensusCircuitIdentity, &consensus); err != nil {
 		return fmt.Errorf("invalid consensus circuit identity: %w", err)
 	}
-	if circuit := p.wallet[circuitID]; circuit != nil {
-		// Prover readiness on the registry would decode a second R1CS/PK.
-		// Compare the complete consensus identity even when already cached.
-		identity, err := p.registry.LocalCircuitSetIdentity()
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(&consensus, identity) {
-			return fmt.Errorf("local circuit identity does not match consensus circuit identity")
-		}
-		_, err = circuit.get()
-		return err
+	// Recheck the complete identity even when the circuit is already cached.
+	if !reflect.DeepEqual(&consensus, p.identity) {
+		return fmt.Errorf("local circuit identity does not match consensus circuit identity")
 	}
-	return p.registry.CheckReadiness(privacyzk.ArtifactRoleProver, []privacyzk.CircuitID{privacyzk.CircuitID(circuitID)}, &consensus)
+	_, err := p.sdkProver(circuitID)
+	return err
 }
 
 func (p *Prover) Prove(requestJSON []byte) ([]byte, error) {
@@ -157,7 +155,15 @@ func (p *Prover) Prove(requestJSON []byte) ([]byte, error) {
 	if !bytes.Equal(request.ArtifactHash, p.artifactHash[:]) {
 		return nil, fmt.Errorf("audit-field proof request artifact hash does not match the local artifact manifest")
 	}
-	encoded, err := p.prove(request)
+	if err := validateRequest(request); err != nil {
+		return nil, err
+	}
+	prover, err := p.sdkProver(request.CircuitID)
+	if err != nil {
+		return nil, err
+	}
+	// The SDK checks the witness against Swift's public inputs and verifies the proof.
+	encoded, err := prover.Prove(request.Witness, bytes.Join(request.PublicInputs, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -171,108 +177,20 @@ func (p *Prover) Prove(requestJSON []byte) ([]byte, error) {
 	})
 }
 
-func (p *Prover) prove(request proofRequest) ([]byte, error) {
-	if circuit := p.wallet[request.CircuitID]; circuit != nil {
-		if _, err := validateRequest(request); err != nil {
-			return nil, err
-		}
-		prover, err := circuit.get()
-		if err != nil {
-			return nil, err
-		}
-		// The SDK decodes the witness, binds it to the independently supplied
-		// public inputs, and verifies the generated proof.
-		return prover.Prove(request.Witness, bytes.Join(request.PublicInputs, nil))
-	}
-
-	full, err := decodeWitness(request)
-	if err != nil {
-		return nil, err
-	}
-	defer clearWitness(full)
-	circuitID := privacyzk.CircuitID(request.CircuitID)
-	r1cs, err := p.registry.R1CS(circuitID)
-	if err != nil {
-		return nil, err
-	}
-	provingKey, err := p.registry.ProvingKey(circuitID)
-	if err != nil {
-		return nil, err
-	}
-	proof, err := groth16.Prove(r1cs, provingKey, full)
-	if err != nil {
-		return nil, err
-	}
-	var encoded bytes.Buffer
-	if _, err := proof.WriteTo(&encoded); err != nil {
-		return nil, err
-	}
-	return encoded.Bytes(), nil
-}
-
-func decodeWitness(request proofRequest) (witness.Witness, error) {
-	inputs, err := validateRequest(request)
-	if err != nil {
-		return nil, err
-	}
-	full, err := witness.New(ecc.BN254.ScalarField())
-	if err != nil {
-		return nil, err
-	}
-	reader := bytes.NewReader(request.Witness)
-	if _, err := full.ReadFrom(reader); err != nil || reader.Len() != 0 {
-		return nil, fmt.Errorf("invalid audit full witness")
-	}
-	if err := validateWitnessPublicInputs(full, inputs); err != nil {
-		clearWitness(full)
-		return nil, err
-	}
-	return full, nil
-}
-
-func validateRequest(request proofRequest) ([]auditfield.Field32, error) {
+func validateRequest(request proofRequest) error {
 	if !isAuditCircuitID(request.CircuitID) || request.Version != proofRequestVersion || request.CircuitSetID != privacyzk.AuditFieldCircuitSetID {
-		return nil, fmt.Errorf("unsupported audit-field proof request identity")
+		return fmt.Errorf("unsupported audit-field proof request identity")
 	}
 	if len(request.ArtifactHash) != artifactHashSize || bytes.Equal(request.ArtifactHash, make([]byte, artifactHashSize)) || len(request.Witness) == 0 {
-		return nil, fmt.Errorf("audit-field proof request artifact hash and witness are required")
+		return fmt.Errorf("audit-field proof request artifact hash and witness are required")
 	}
 	if len(request.PublicInputs) != publicInputCount {
-		return nil, fmt.Errorf("audit-field proof request requires final PI23")
+		return fmt.Errorf("audit-field proof request requires final PI23")
 	}
-	inputs := make([]auditfield.Field32, len(request.PublicInputs))
 	for i, raw := range request.PublicInputs {
-		field, err := auditfield.ParseField32(raw)
-		if err != nil {
-			return nil, fmt.Errorf("audit-field public input %d is not canonical", i)
-		}
-		inputs[i] = field
-	}
-	return inputs, nil
-}
-
-func validateWitnessPublicInputs(full witness.Witness, expected []auditfield.Field32) error {
-	public, err := full.Public()
-	if err != nil {
-		return fmt.Errorf("audit witness has no public part: %w", err)
-	}
-	values, ok := public.Vector().(bn254fr.Vector)
-	if !ok || len(values) != len(expected) {
-		return fmt.Errorf("audit witness public input count mismatch")
-	}
-	for i, value := range values {
-		encoded := value.Bytes()
-		if !bytes.Equal(encoded[:], expected[i][:]) {
-			return fmt.Errorf("audit witness public input %d mismatch", i)
+		if _, err := auditfield.ParseField32(raw); err != nil {
+			return fmt.Errorf("audit-field public input %d is not canonical", i)
 		}
 	}
 	return nil
-}
-
-func clearWitness(full witness.Witness) {
-	if values, ok := full.Vector().(bn254fr.Vector); ok {
-		for i := range values {
-			values[i].SetZero()
-		}
-	}
 }
