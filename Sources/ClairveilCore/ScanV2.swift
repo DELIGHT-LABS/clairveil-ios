@@ -73,6 +73,7 @@ func processScanOutputV2(_ output: PrivacyScanOutputV2, keys: ClairveilKeySet) t
     guard computeNoteCommitmentBytes(note) == output.commitment else {
         throw ClairveilError(code: ClairveilErrorCode.invalidArgument, message: "scan note commitment mismatch")
     }
+    guard !keys.excludesSpending(note) else { return nil }
     return FoundNote(
         note: note,
         nullifier: computeNoteNullifierHex(note).lowercased(),

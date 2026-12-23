@@ -114,6 +114,11 @@ public struct ClairveilKeySet {
         return spend
     }
 
+    func excludesSpending(_ note: Note) -> Bool {
+        guard let spend else { return false }
+        return spend.pubKey != noteSpendPubKey(note)
+    }
+
     public func wipe() {
         spend?.wipe()
         view.wipe()

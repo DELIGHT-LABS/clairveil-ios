@@ -95,7 +95,8 @@ public struct ClairveilSpendLifecycle {
         let now = clock()
         let audit = try ReservationAuditBinding(snapshot: try await preparer(prover).currentSnapshot(),
                                                 expiresAt: now.addingTimeInterval(TimeInterval(context.spendExpirySeconds)))
-        return try await store.reserveSpend(notes, ownerKeyID: ownerKeyID, indexKey: indexKey, now: now, plan: plan) { planned in
+        let spendable = notes.filter { !keys.excludesSpending($0.note) }
+        return try await store.reserveSpend(spendable, ownerKeyID: ownerKeyID, indexKey: indexKey, now: now, plan: plan) { planned in
             try reserveInputs(planned, operationID: operationID, audit: audit)
         }
     }
