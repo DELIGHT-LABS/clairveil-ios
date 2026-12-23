@@ -42,6 +42,7 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var cursors: [String] = []
     private var spent = false
+    private var spendingCursor: String?
 
     init(pagesByCursor: [String: Data], assets: [String: Data] = [:], latestBlockTime: String = blockTime,
          beforeScan: @escaping @Sendable () async throws -> Void = {}) {
@@ -67,6 +68,12 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         spent = true
+    }
+
+    func spendEveryNote(whenScanning cursor: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        spendingCursor = cursor
     }
 
     private var isSpent: Bool {
@@ -108,6 +115,7 @@ final class ScanLedger: PrivacyHTTPTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         cursors.append(key)
+        if key == spendingCursor { spent = true }
     }
 
     static func key(_ cursor: PrivacyScanCursorV1) -> String {

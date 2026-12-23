@@ -465,8 +465,8 @@ extension ClairveilPrivacyREST {
         var found: [FoundNote] = []
         while true {
             let page = try await privacyScanPage(after: cursor, validation: validation, limit: Self.scanPageLimit).page
-            found += try await scanFoundNotesV2(keys: keys, outputs: page.outputs, checkNullifiers: checkNullifiers)
-            guard page.hasMore else { return normalizeFoundNotes(found) }
+            found += try await scanFoundNotesV2(keys: keys, outputs: page.outputs, checkNullifiers: nil)
+            guard page.hasMore else { return try await resolveFoundNotes(found, checkNullifiers: checkNullifiers) }
             cursor = page.next
             validation = page.validation
         }

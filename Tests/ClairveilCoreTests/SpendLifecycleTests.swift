@@ -645,6 +645,28 @@ final class SpendLifecycleTests: XCTestCase {
         XCTAssertEqual(resumed.requestedCursors, [Self.firstPageKey])
     }
 
+    func testAScanInterruptedAfterASpendSavesTheNoteAsSpent() async throws {
+        let note = try scenario.note()
+        let lifecycle = try scenario.lifecycle(FakePrivacyChain(), store: InMemoryReservationStore(ReservationLedger()), at: ReservationScenario.now)
+        let stored = WalletProjection(cursor: .genesis, validation: .initial, notes: [try serializeFoundNote(note, asset: try StubChain.asset())])
+        let projections = InMemoryProjectionStore(StoredWalletProjection(projection: stored, revision: 1))
+        let (ledger, interrupted) = try pages([ScanLedger.genesisKey: "transfer_first_page"])
+        ledger.spendEveryNote(whenScanning: ScanLedger.genesisKey)
+
+        do {
+            _ = try await lifecycle.syncProjection(projections, scanner: interrupted, lookup: FixedTransactionLookup(.notFound, included: false))
+            XCTFail("the scan finished without its second page")
+        } catch is URLError {}
+
+        let loaded = await projections.load()
+        let saved = try XCTUnwrap(loaded?.projection)
+        XCTAssertEqual(ledger.requestedCursors, [ScanLedger.genesisKey, Self.firstPageKey])
+        XCTAssertEqual(saved.cursor, PrivacyScanCursorV1(height: 10, globalSequence: 1, outputIndex: 0))
+        let notes = try saved.notes.map(deserializeFoundNote)
+        XCTAssertEqual(notes.map(\.isSpent), [true])
+        XCTAssertEqual(summarizeSpendableNotesByDenom(notes, denom: StubChain.denom).total, 0)
+    }
+
     func testDocumentedLifecycleKeepsReservationsAndTheProjectionOnDisk() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }

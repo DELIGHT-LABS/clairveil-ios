@@ -63,10 +63,9 @@ extension ClairveilPrivacyREST {
     func scanWalletProjectionPage(keys: ClairveilKeySet, from projection: WalletProjection) async throws -> WalletProjectionPage {
         let page = try await privacyScanPage(after: projection.cursor, validation: projection.validation,
                                              limit: Self.scanPageLimit).page
-        let discovered = try await scanFoundNotesV2(keys: keys, outputs: page.outputs, checkNullifiers: checkNullifiers)
         let known = try projection.notes.map(deserializeFoundNote)
-        let notes = normalizeFoundNotes(
-            (page.hasMore ? known : try await resolveFoundNotes(known, checkNullifiers: checkNullifiers)) + discovered)
+        let discovered = try await scanFoundNotesV2(keys: keys, outputs: page.outputs, checkNullifiers: nil)
+        let notes = try await resolveFoundNotes(known + discovered, checkNullifiers: checkNullifiers)
         var assets = Dictionary(try projection.notes.filter { !$0.assetDenom.isEmpty }.map(storedNoteAsset).map { ($0.assetID, $0) }, uniquingKeysWith: { stored, _ in stored })
         for assetID in Set(notes.map(\.note.assetID)) where assets[assetID] == nil {
             assets[assetID] = try await assetByID(assetID)

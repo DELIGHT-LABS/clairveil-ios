@@ -100,6 +100,17 @@ final class WalletProjectionTests: XCTestCase {
         XCTAssertTrue(try last.projection.notes.map(deserializeFoundNote).allSatisfy(\.isSpent))
     }
 
+    func testAFullScanReportsNotesSpentWhileLaterPagesAreScannedAsSpent() async throws {
+        let (rest, keys, ledger) = try scan(pages: [ScanLedger.genesisKey: try ScanLedger.page("transfer_first_page"),
+                                                    "10/1/0": try ScanLedger.page("transfer_second_page")])
+        ledger.spendEveryNote(whenScanning: "10/1/0")
+
+        let found = try await rest.scanFoundNotes(keys: keys)
+
+        XCTAssertFalse(found.isEmpty)
+        XCTAssertTrue(found.allSatisfy(\.isSpent))
+    }
+
     func testAPersistedProjectionHoldsTheNextPageToItsBatchSelfViewChoice() async throws {
         let batch = try XCTUnwrap(try JSONSerialization.jsonObject(with: try ScanLedger.page("batch")) as? [String: Any])
         var rows = try XCTUnwrap(batch["outputs"] as? [[String: Any]])
