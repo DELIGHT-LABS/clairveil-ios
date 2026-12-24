@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: write
@@ -57,7 +57,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "release: $VERSION" -- Package.swift
           git tag "$VERSION"
-          gh release create "$VERSION" "$ARCHIVE" --draft --title "$VERSION" \
-            --notes "Auditfieldprover.xcframework.zip was built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from $GITHUB_SHA. The tagged commit changes only the binary target in Package.swift, from the local path to this archive's URL and checksum."
-          git push origin "refs/tags/$VERSION" || { gh release delete "$VERSION" --yes; exit 1; }
-          gh release edit "$VERSION" --verify-tag --draft=false
+          git push origin "refs/tags/$VERSION"
+          gh release create "$VERSION" "$ARCHIVE" --verify-tag --title "$VERSION" \
+            --notes "Auditfieldprover.xcframework.zip was built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from $GITHUB_SHA. The tagged commit changes only the binary target in Package.swift, from the local path to this archive's URL and checksum." \
+            || { git push origin ":refs/tags/$VERSION"; exit 1; }
