@@ -1,5 +1,5 @@
 import BigInt
-import ClairveilOnDeviceProver
+@testable import ClairveilOnDeviceProver
 import CryptoKit
 import Foundation
 import XCTest
@@ -26,6 +26,70 @@ private func auditChain(manifest: Data) throws -> (rest: ClairveilPrivacyREST, t
 }
 
 final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
+    private final class RecordingProver: NativeAuditFieldProver {
+        var circuitID: String?
+        var identity: Data?
+        var requests: [Data?] = []
+        var result: Result<Data, NSError> = .success(Data())
+
+        func artifactHash() -> Data? { Data(repeating: 0xa5, count: 32) }
+
+        func prepare(_ circuitID: String?, consensusCircuitIdentity: Data?) {
+            self.circuitID = circuitID
+            identity = consensusCircuitIdentity
+        }
+
+        func prove(_ requestJSON: Data?) throws -> Data {
+            requests.append(requestJSON)
+            return try result.get()
+        }
+    }
+
+    func testTransportForwardsTheCircuitAndExchangesNativeBytesUnchanged() async throws {
+        let prover = RecordingProver()
+        let identity = Data([0x01, 0x00, 0xff])
+        let request = Data(#"{"witness":"AAE="}"#.utf8)
+        let response = Data(#"{"proof":"AgM="}"#.utf8)
+        prover.result = .success(response)
+        let transport = try OnDeviceAuditFieldProofTransport(prover: prover)
+
+        try await transport.prepare(circuitID: AuditKind.transfer2x2.circuitID, consensusCircuitIdentity: identity)
+        let received = try await transport.exchange(request, deadline: .distantFuture)
+
+        XCTAssertEqual(transport.artifactHash, prover.artifactHash())
+        XCTAssertEqual(prover.circuitID, AuditKind.transfer2x2.circuitID)
+        XCTAssertEqual(prover.identity, identity)
+        XCTAssertEqual(prover.requests, [request])
+        XCTAssertEqual(received, response)
+    }
+
+    func testNativeProofFailureBecomesAProverRejection() async throws {
+        let prover = RecordingProver()
+        let failure = NSError(domain: "prover", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid witness"])
+        prover.result = .failure(failure)
+        let transport = try OnDeviceAuditFieldProofTransport(prover: prover)
+
+        do {
+            _ = try await transport.exchange(Data(), deadline: .distantFuture)
+            XCTFail("a native proof failure must reach the caller")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error, ClairveilError(code: .proverRejected, message: failure.localizedDescription))
+        }
+    }
+
+    func testAnExpiredRequestNeverReachesTheNativeProver() async throws {
+        let prover = RecordingProver()
+        let transport = try OnDeviceAuditFieldProofTransport(prover: prover)
+
+        do {
+            _ = try await transport.exchange(Data(), deadline: .distantPast)
+            XCTFail("a request past its deadline must not be proved")
+        } catch let error as ClairveilError {
+            XCTAssertEqual(error, ClairveilError.proverDeadlineExceeded)
+        }
+        XCTAssertTrue(prover.requests.isEmpty)
+    }
+
     func testAVerifierWithoutArtifactsFailsAtConstruction() throws {
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
@@ -36,45 +100,21 @@ final class OnDeviceAuditFieldProofTransportTests: XCTestCase {
         }
     }
 
-    func testTheTransportReportsTheSHA256OfItsManifest() throws {
-        let directory = try artifactDirectory()
-        let manifest = try Data(contentsOf: directory.appendingPathComponent(manifestName))
-
-        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: directory)
-
-        XCTAssertEqual(transport.artifactHash, Data(SHA256.hash(data: manifest)))
-    }
-
-    func testARequestPastItsDeadlineIsNotProved() async throws {
-        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: artifactDirectory())
-
-        do {
-            _ = try await transport.exchange(Data(), deadline: .distantPast)
-            XCTFail("a request past its deadline must not be proved")
-        } catch let error as ClairveilError {
-            XCTAssertEqual(error, ClairveilError.proverDeadlineExceeded)
-        }
-    }
-
-    func testWarmUpRejectsAnUnpinnedManifestWithMatchingCircuitIdentity() async throws {
+    func testOnlyLocalProvingRejectsAnUnpinnedManifestAtConstruction() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         var manifest = try Data(contentsOf: artifactDirectory().appendingPathComponent(manifestName))
-        let (rest, _) = try auditChain(manifest: manifest)
         // Change the file hash while preserving the chain's circuit identity.
         manifest.append(contentsOf: " ".utf8)
         try manifest.write(to: directory.appendingPathComponent(manifestName))
-        let prover = try AuditFieldProver(
-            transport: OnDeviceAuditFieldProofTransport(artifactDirectory: directory),
-            verifier: OnDeviceAuditProofVerifier(artifactDirectory: directory))
-        do {
-            try await prover.prepare(.deposit, queries: rest)
-            XCTFail("an unpinned manifest must not enable local proving")
-        } catch let error as ClairveilError {
-            XCTAssertEqual(error.code, .proverRejected)
-            XCTAssertTrue(error.message.contains("unsupported local proving manifest"), error.message)
+
+        XCTAssertNoThrow(try OnDeviceAuditProofVerifier(artifactDirectory: directory))
+        XCTAssertThrowsError(try OnDeviceAuditFieldProofTransport(artifactDirectory: directory)) {
+            let error = $0 as? ClairveilError
+            XCTAssertEqual(error?.code, .proverUnavailable)
+            XCTAssertTrue(error?.message.contains("unsupported local proving manifest") == true, $0.localizedDescription)
         }
     }
 }
@@ -141,6 +181,15 @@ final class WalletProofTests: XCTestCase {
         let accountPrefix: String
         let account: String
         let keys: ClairveilKeySet
+    }
+
+    func testTheTransportReportsTheSHA256OfItsManifest() throws {
+        let directory = try artifactDirectory()
+        let manifest = try Data(contentsOf: directory.appendingPathComponent(manifestName))
+
+        let transport = try OnDeviceAuditFieldProofTransport(artifactDirectory: directory)
+
+        XCTAssertEqual(transport.artifactHash, Data(SHA256.hash(data: manifest)))
     }
 
     func testDepositIsProvedOnDevice() async throws {
