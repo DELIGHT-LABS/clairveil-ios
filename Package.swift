@@ -33,7 +33,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "Auditfieldprover",
-            path: "Frameworks/Auditfieldprover.xcframework"
+            url: "https://github.com/DELIGHT-LABS/clairveil-ios/releases/download/0.1.0/Auditfieldprover.xcframework.zip",
+            checksum: "3b49fa3b18b28354265ba3e363f8077952d9fb771fc6ab4454dd6a95b106fd00"
         ),
         .testTarget(
             name: "ClairveilCoreTests",
