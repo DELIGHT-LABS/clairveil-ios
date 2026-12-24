@@ -13,6 +13,8 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 )
 
+var publicInputCount = len(auditfield.PublicInputSchema())
+
 type Verifier struct {
 	registry     *privacyzk.ArtifactRegistry
 	artifactHash [artifactHashSize]byte

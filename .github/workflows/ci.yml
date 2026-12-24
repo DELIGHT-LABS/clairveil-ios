@@ -50,7 +50,7 @@ jobs:
         run: |
           echo "CLAIRVEIL_AUDIT_ARTIFACT_DIR=$RUNNER_TEMP/audit-field" >> "$GITHUB_ENV"
           go run github.com/DELIGHT-LABS/clairveil/cmd/clairveil-setup -development -out "$RUNNER_TEMP/audit-field"
-      - name: Test SDK routing and verify reference proofs for all four circuits
+      - name: Test wallet SDK calls and verify reference proofs for all four circuits
         working-directory: native/auditfieldprover
         run: |
           go test -tags=clairveil_wallet -count=1 -timeout 30m -v -skip '^TestDeviceResponsesVerifyAndMatchReferenceProver$' ./... | tee "$RUNNER_TEMP/audit-proofs.log"

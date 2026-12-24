@@ -49,29 +49,34 @@ func TestNewProverRejectsAnInvalidManifest(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestArtifactHashIsTheManifestSHA256(t *testing.T) {
-	dir := artifactDir(t)
+func TestOnlyLocalProvingRequiresThePinnedManifest(t *testing.T) {
+	dir := t.TempDir()
+	manifest, err := os.ReadFile(filepath.Join(artifactDir(t), privacyzk.ArtifactManifestFile))
+	require.NoError(t, err)
+	// A trailing space preserves the circuit identity but changes the file hash.
+	manifest = append(manifest, ' ')
+	require.NoError(t, os.WriteFile(filepath.Join(dir, privacyzk.ArtifactManifestFile), manifest, artifactFileMode))
 	prover, err := NewProver(dir)
+	require.ErrorContains(t, err, "unsupported local proving manifest")
+	require.Nil(t, prover)
+	verifier, err := NewVerifier(dir)
 	require.NoError(t, err)
-	manifest, err := os.ReadFile(filepath.Join(dir, privacyzk.ArtifactManifestFile))
-	require.NoError(t, err)
-	expected := sha256.Sum256(manifest)
-	require.Equal(t, expected[:], prover.ArtifactHash())
-	prover.ArtifactHash()[0] ^= 1
-	require.Equal(t, expected[:], prover.ArtifactHash())
+	require.Equal(t, sha256.Sum256(manifest), verifier.artifactHash)
 }
 
 func TestProofRequestJSONIsStrict(t *testing.T) {
-	var request proofRequest
-	require.Error(t, decodeStrictJSON([]byte(`{"version":"v1","unexpected":true}`), &request))
-	require.Error(t, decodeStrictJSON([]byte(`{"version":"v1","version":"v1"}`), &request))
-	require.Error(t, decodeStrictJSON([]byte(`{"version":"v1"}{"version":"v1"}`), &request))
+	for _, invalid := range []string{
+		`{"version":"v1","unexpected":true}`,
+		`{"version":"v1","version":"v1"}`,
+		`{"version":"v1"}{"version":"v1"}`,
+	} {
+		_, err := new(Prover).Prove([]byte(invalid))
+		require.ErrorContains(t, err, "invalid audit-field proof request JSON")
+	}
 }
 
 func TestProveRejectsForeignArtifactHash(t *testing.T) {
-	dir := artifactDir(t)
-	prover, err := NewProver(dir)
-	require.NoError(t, err)
+	prover := Prover{artifactHash: localprover.ManifestHash()}
 	prepared, full := preparedDeposit(t, sha256.Sum256([]byte("foreign manifest")))
 	defer prepared.Clear()
 	defer clearWitness(full)
@@ -87,8 +92,6 @@ func TestProveRejectsForeignArtifactHash(t *testing.T) {
 
 func TestPrepareRequiresConsensusCircuitIdentity(t *testing.T) {
 	dir := artifactDir(t)
-	prover, err := NewProver(dir)
-	require.NoError(t, err)
 	identity, err := artifactRegistry(t, dir).LocalCircuitSetIdentity()
 	require.NoError(t, err)
 	consensus, err := proto.Marshal(identity)
@@ -100,9 +103,9 @@ func TestPrepareRequiresConsensusCircuitIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	// Exercise identity checks even when CI only has development artifacts.
-	prover.wallet = walletCircuits(dir, localprover.ManifestHash())
+	prover := Prover{identity: identity, wallet: walletCircuits(dir)}
 	circuit := prover.wallet[localprover.Deposit]
-	circuit.load = func() (*localprover.Prover, error) { return &localprover.Prover{}, nil }
+	circuit.load = func(string, string) (*localprover.Prover, error) { return &localprover.Prover{}, nil }
 	require.ErrorContains(t, prover.Prepare(localprover.Deposit, foreignConsensus), "consensus circuit identity")
 	require.Nil(t, circuit.prover)
 	require.NoError(t, prover.Prepare(localprover.Deposit, consensus))

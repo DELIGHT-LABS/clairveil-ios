@@ -37,6 +37,9 @@ jobs:
           tags="$(git ls-remote --tags origin "refs/tags/$version")"
           test -z "$tags"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check wallet SDK calls without a proving bundle
+        working-directory: native/auditfieldprover
+        run: go test -tags=clairveil_wallet -count=1 -run '^TestWallet' .
       - name: Build the xcframework from this commit
         run: tools/build-audit-field-prover.sh
       - name: Point Package.swift at the archive this run built

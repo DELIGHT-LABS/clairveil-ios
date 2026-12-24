@@ -20,7 +20,10 @@ func TestWalletSDKProverIntegration(t *testing.T) {
 	require.NotEmpty(t, dir, "set %s to the extracted Maroo v0.11.1 compressed bundle", artifactDirEnv)
 	prover, err := NewProver(dir)
 	require.NoError(t, err)
-	require.Equal(t, localprover.ManifestHash(), prover.artifactHash, "expected the pinned Maroo v0.11.1 manifest")
+	expected := localprover.ManifestHash()
+	require.Equal(t, expected, prover.artifactHash, "expected the pinned Maroo v0.11.1 manifest")
+	prover.ArtifactHash()[0] ^= 1
+	require.Equal(t, expected[:], prover.ArtifactHash())
 	verifier, err := NewVerifier(dir)
 	require.NoError(t, err)
 	consensus := verifier.CircuitSetIdentity()
@@ -29,20 +32,13 @@ func TestWalletSDKProverIntegration(t *testing.T) {
 	foreignConsensus, err := foreign.Marshal()
 	require.NoError(t, err)
 
-	for _, tc := range []struct {
-		name    string
-		circuit string
-		build   witnessBuilder
-	}{
-		{"deposit", localprover.Deposit, preparedDeposit},
-		{"transfer", localprover.Transfer, preparedTransfer},
-		{"withdraw", localprover.Withdraw, preparedWithdraw},
-	} {
+	for _, tc := range walletProofCases {
 		t.Run(tc.name, func(t *testing.T) {
 			circuit := prover.wallet[tc.circuit]
 			require.NotNil(t, circuit, "expected SDK routing for %s", tc.circuit)
 			require.NoError(t, prover.Prepare(tc.circuit, consensus))
-			cached := circuit.prover
+			cached, ok := circuit.prover.(*localprover.Prover)
+			require.True(t, ok)
 			require.NotNil(t, cached, "warm-up must cache the SDK prover")
 			require.ErrorContains(t, prover.Prepare(tc.circuit, foreignConsensus), "consensus circuit identity")
 			require.NoError(t, prover.Prepare(tc.circuit, consensus))
@@ -66,6 +62,15 @@ func TestWalletSDKProverIntegration(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, provertransport.ValidateAuditFieldProofResponseFraming(*request, *response))
 			require.NoError(t, verifier.Verify(tc.circuit, consensus, request.ArtifactHash, bytes.Join(request.PublicInputs, nil), response.Proof))
+
+			version := request.Version
+			request.Version = "unsupported"
+			invalid, err := json.Marshal(request)
+			require.NoError(t, err)
+			defer clear(invalid)
+			_, err = prover.Prove(invalid)
+			require.ErrorIs(t, err, localprover.ErrWitness)
+			request.Version = version
 
 			// Keep the witness intact and change one canonical public input.
 			first := request.PublicInputs[0]
